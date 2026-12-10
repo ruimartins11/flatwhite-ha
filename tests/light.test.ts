@@ -90,4 +90,27 @@ describe('Lighting with a mouse', () => {
     expect(flush()).toBe(1);
     light.destroy();
   });
+
+  test('on a page drawn at half size the highlight lands in the panel\'s own pixels', () => {
+    fakeFrames();
+    device(true);
+    const host = document.createElement('div'), panel = document.createElement('div');
+    host.append(panel);
+    document.body.append(host);
+    // On screen the panel is 100 wide and starts at 40,60; in its own pixels it is 200 wide.
+    panel.getBoundingClientRect = () => ({ left: 40, top: 60, right: 140, bottom: 110, width: 100, height: 50, x: 40, y: 60 } as DOMRect);
+    Object.defineProperty(panel, 'offsetWidth', { value: 200 });
+    const light = new Lighting(host);
+    light.setPanels([panel]);
+    while (flush()) { /* first paint */ }
+    // The light follows the pointer, 120px above it.
+    const move = new MouseEvent('pointermove', { bubbles: true, clientX: 90, clientY: 220 });
+    Object.defineProperty(move, 'pointerType', { value: 'mouse' });
+    host.dispatchEvent(move);
+    for (let i = 0; i < 120; i++) flush();
+    // The light stops within a pixel of where it is headed: the pointer is at 90,220 on screen, so the light at 90,100.
+    expect(parseFloat(panel.style.getPropertyValue('--px'))).toBeCloseTo(100, -0.5);
+    expect(parseFloat(panel.style.getPropertyValue('--py'))).toBeCloseTo(80, -0.5);
+    light.destroy();
+  });
 });

@@ -16,12 +16,15 @@
  * moves the light: the lamp answers taps, not the touch that starts a scroll; a scroll stops any
  * drift in progress; and the panels are re-measured once the scroll settles, not on every frame.
  */
+import { screenScale } from './scale';
+
 /** On touch screens, the panels are re-measured this long after the last scroll event. */
 export const SETTLE_MS = 150;
 
 export class Lighting {
   private panels: HTMLElement[] = [];
-  private rects = new Map<HTMLElement, DOMRect>();
+  /** Each panel's place on screen, and how large the screen draws it compared with its own pixels (see `screenScale`). */
+  private rects = new Map<HTMLElement, { rect: DOMRect; k: number }>();
   private light = { x: 0, y: 0 };
   private target = { x: 0, y: 0 };
   private raf = 0;
@@ -78,7 +81,8 @@ export class Lighting {
     return { x: innerWidth * (0.08 + 0.84 * t), y: -innerHeight * (0.12 + 0.3 * Math.sin(Math.PI * t)) };
   }
 
-  private invalidate = () => { this.dirty = true; this.kick(true); };
+  /** Measure the panels again: they moved or changed size (the window, or the page's scale). */
+  invalidate = () => { this.dirty = true; this.kick(true); };
 
   /** With a mouse the light keeps up with the page; on touch it waits until the scroll settles. */
   private onScroll = () => {
@@ -132,13 +136,14 @@ export class Lighting {
   };
 
   private rect(panel: HTMLElement) {
-    let r = this.rects.get(panel);
-    if (!r || this.dirty) {
+    let measured = this.rects.get(panel);
+    if (!measured || this.dirty) {
       if (this.dirty) { this.rects.clear(); this.dirty = false; }
-      r = panel.getBoundingClientRect();
-      this.rects.set(panel, r);
+      const rect = panel.getBoundingClientRect();
+      measured = { rect, k: screenScale(panel, rect) };
+      this.rects.set(panel, measured);
     }
-    return r;
+    return measured;
   }
 
   private kick(once = false) {
@@ -153,7 +158,7 @@ export class Lighting {
     this.light.y += (this.target.y - this.light.y) * ease;
     for (const panel of this.panels) {
       if (!panel.isConnected) continue;
-      const r = this.rect(panel);
+      const { rect: r, k } = this.rect(panel);
       if (r.bottom < -200 || r.top > innerHeight + 200) continue;
       const cx = r.left + r.width / 2;
       const cy = r.top + r.height / 2;
@@ -161,8 +166,8 @@ export class Lighting {
       const dy = cy - this.light.y;
       const len = Math.hypot(dx, dy) || 1;
       const s = panel.style;
-      s.setProperty('--px', `${(this.light.x - r.left).toFixed(1)}px`);
-      s.setProperty('--py', `${(this.light.y - r.top).toFixed(1)}px`);
+      s.setProperty('--px', `${((this.light.x - r.left) / k).toFixed(1)}px`);
+      s.setProperty('--py', `${((this.light.y - r.top) / k).toFixed(1)}px`);
       s.setProperty('--ang', `${((Math.atan2(-dy, -dx) * 180) / Math.PI + 90).toFixed(1)}deg`);
       s.setProperty('--sx', (dx / len).toFixed(3));
       s.setProperty('--sy', (dy / len).toFixed(3));

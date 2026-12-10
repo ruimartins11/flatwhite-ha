@@ -1,4 +1,5 @@
 // Drag to reorder: the pointer handling (mouse, pen, touch hold) and the pure geometry behind it.
+import { screenScale } from './scale';
 
 export type Rect = { left: number; top: number; right: number; bottom: number };
 
@@ -86,9 +87,11 @@ export function dragReorder(container: HTMLElement, items: HTMLElement[], onDrop
     let x = start.clientX, y = start.clientY, dragging = false, held = false, raf = 0, to = from;
     let marked: HTMLElement | undefined;
     const touch = start.pointerType === 'touch';
+    // The pointer moves in screen pixels; the item is moved in the container's own, which differ when the page is scaled.
+    const k = screenScale(container);
 
     const place = () => {
-      const tx = x - start.clientX + container.scrollLeft - scrollX, ty = row ? 0 : y - start.clientY + container.scrollTop - scrollY;
+      const tx = (x - start.clientX) / k + container.scrollLeft - scrollX, ty = row ? 0 : (y - start.clientY) / k + container.scrollTop - scrollY;
       item.style.transform = `translate(${tx}px, ${ty}px)`;
       const hit = dropTarget(items.map(i => i.getBoundingClientRect()), from, x, y, row);
       to = hit ? dropIndex(from, hit.target, hit.after) : from;

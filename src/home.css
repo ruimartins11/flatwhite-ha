@@ -11,7 +11,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .home {
   position: relative;
   isolation: isolate;
-  min-height: calc(100dvh - 56px);
+  /* The page's size (`scale`): zoom draws everything that much larger or smaller, and the viewport units
+   * inside it are scaled too, so they are divided back to keep filling the screen. */
+  zoom: var(--scale, 1);
+  min-height: calc((100dvh - 56px) / var(--scale, 1));
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: 28px;
@@ -20,7 +23,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
   --ha-card-border-width: 0;
 }
 .backdrop { position: absolute; inset: 0; z-index: -1; background: #8d8a86; }
-.backdrop-view { position: sticky; top: 0; height: min(100dvh, 100%); overflow: hidden; }
+.backdrop-view { position: sticky; top: 0; height: min(calc(100dvh / var(--scale, 1)), 100%); overflow: hidden; }
 .backdrop-view > * { position: absolute; inset: 0; opacity: 0; }
 .home.bd-sky .bd-sky-layer, .home.bd-stone .bd-stone-layer, .home.bd-coffee .bd-coffee-layer { opacity: 1; }
 .bd-sky-layer {
@@ -95,7 +98,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .dark .swatch-coffee { background: radial-gradient(70% 70% at 30% 20%, rgba(214, 156, 96, .8), transparent 70%), linear-gradient(160deg, #4a2f20, #160d09); }
 
 /* ---------- Main and header ---------- */
-main { min-width: 0; width: 100%; max-width: 1480px; display: flex; flex-direction: column; container-type: inline-size; }
+/* The page is no wider than 1480px of the screen, however small it is drawn. */
+main { min-width: 0; width: 100%; max-width: calc(1480px / var(--scale, 1)); display: flex; flex-direction: column; container-type: inline-size; }
 .page-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin: 4px 4px 26px; }
 .date { font-size: 15px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
 h1 { font-size: 40px; font-weight: 700; letter-spacing: -.035em; line-height: 1.05; margin: 0; text-wrap: balance; }
@@ -302,13 +306,13 @@ main > :has(+ .dock) { margin-bottom: 30px; }
 @media (hover: hover) { .customise-action:hover:not(:disabled) { filter: brightness(1.06); } }
 .customise-scrim { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, .35); }
 .customise-sheet {
-  width: min(560px, 100%); max-height: calc(100dvh - 32px); overflow: auto; padding: 22px; border-radius: 28px; color: var(--fg);
+  width: min(560px, 100%); max-height: calc((100dvh - 32px) / var(--scale, 1)); overflow: auto; padding: 22px; border-radius: 28px; color: var(--fg);
   background: var(--glass-strong); -webkit-backdrop-filter: blur(40px) saturate(160%); backdrop-filter: blur(40px) saturate(160%);
   box-shadow: inset 0 0 0 1px var(--rim-low), 0 30px 80px -20px var(--drop);
 }
 .customise-sheet h2 { margin: 0 0 8px; font-size: 20px; }
 .customise-sheet p { margin: 0 0 14px; color: var(--muted); font-size: 15px; line-height: 1.4; }
-.customise-yaml { margin: 0 0 16px; padding: 14px 16px; border-radius: 16px; background: var(--well); font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; overflow: auto; max-height: 40dvh; user-select: text; }
+.customise-yaml { margin: 0 0 16px; padding: 14px 16px; border-radius: 16px; background: var(--well); font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; overflow: auto; max-height: calc(40dvh / var(--scale, 1)); user-select: text; }
 .customise-sheet-actions { display: flex; justify-content: flex-end; gap: 10px; }
 /* Room sheet: name, icon, shown or hidden. */
 .customise-field { display: grid; gap: 6px; margin: 0 0 16px; font-size: 14px; font-weight: 600; color: var(--muted); }
@@ -402,6 +406,8 @@ main > :has(+ .dock) { margin-bottom: 30px; }
   .home { grid-template-columns: minmax(0, 1fr); padding: 16px 14px; gap: 12px; }
   .rail { position: static; flex-direction: row; justify-self: end; padding: 6px; }
   .rail-divider { width: 1px; height: 22px; margin: 0 2px; }
+  /* A phone is the one screen that is never too big; the buttons would only crowd the rail. */
+  .size-button, .size-divider { display: none; }
   .theme-button { width: 38px; height: 38px; }
   .swatch { width: 30px; height: 30px; }
   .customise-bar { top: 8px; padding-left: 16px; gap: 8px; flex-wrap: wrap; border-radius: 26px; }

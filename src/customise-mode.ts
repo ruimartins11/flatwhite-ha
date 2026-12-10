@@ -1,6 +1,7 @@
 // Customise mode: the edit session, saving it to the dashboard, and the edit chrome drawn over the home page.
 import { APPLIANCE_KEYS, applyEdits, CARD_KEYS, type ApplianceKey, type CardKey, customiseYaml, findCards, type CardPath, type Edit, replaceAt, type Room } from './customise';
 import { dragReorder, moveItem } from './drag';
+import { screenScale } from './scale';
 import { button, el, icon, type Hass } from './types';
 
 export type SaveResult =
@@ -301,10 +302,12 @@ function follow(layer: HTMLElement, main: HTMLElement, covers: [HTMLElement, HTM
   const place = () => {
     if (!layer.isConnected) { observer.disconnect(); return; }
     const o = layer.getBoundingClientRect();
+    // Measured on screen, laid out in the layer's own pixels: they differ when the page is scaled.
+    const k = screenScale(layer, o);
     for (const [target, cover] of covers) {
       const r = target.getBoundingClientRect();
       cover.style.display = r.width && r.height ? '' : 'none';
-      Object.assign(cover.style, { left: `${r.left - o.left}px`, top: `${r.top - o.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+      Object.assign(cover.style, { left: `${(r.left - o.left) / k}px`, top: `${(r.top - o.top) / k}px`, width: `${r.width / k}px`, height: `${r.height / k}px` });
     }
   };
   const observer = new ResizeObserver(place);

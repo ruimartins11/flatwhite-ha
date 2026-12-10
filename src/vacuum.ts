@@ -2,6 +2,7 @@ import { el, icon, connected, emitError, readable, setChildren, setText, type Ha
 import css from './vacuum.css' with { type: 'text' };
 import glass from './glass.css' with { type: 'text' };
 import { photo as photoUrl, bindPhoto } from './photos';
+import { screenScale } from './scale';
 import { bindVacuum, calibration, cleanCall, currentRooms, fill, floorPlansFor, mapRooms, parseRooms, readVacuum, type Calibration, type MapRoom, type ServiceCall, type VacuumBinding, type VacuumConfig, type VacuumKey, type VacuumRoom } from './vacuum-entities';
 
 /**
@@ -323,8 +324,10 @@ export class FlatwhiteVacuumCard extends HTMLElement {
   private pickAt(e: MouseEvent) {
     if (!this.calib || !this.mapScale || this.nodes.card.classList.contains('locked')) return;
     const rect = this.nodes.mapBox.getBoundingClientRect();
-    const ix = (e.clientX - rect.left - this.mapScale.ox) / this.mapScale.k;
-    const iy = (e.clientY - rect.top - this.mapScale.oy) / this.mapScale.k;
+    // The tap is in screen pixels, the map's layout in the box's own: they differ when the page is scaled.
+    const s = screenScale(this.nodes.mapBox, rect);
+    const ix = ((e.clientX - rect.left) / s - this.mapScale.ox) / this.mapScale.k;
+    const iy = ((e.clientY - rect.top) / s - this.mapScale.oy) / this.mapScale.k;
     const v = this.calib.toVacuum(ix, iy);
     const hit = this.mapRooms.filter((r) => v.x >= r.x0 && v.x <= r.x1 && v.y >= r.y0 && v.y <= r.y1)
       .sort((a, b) => (a.x1 - a.x0) * (a.y1 - a.y0) - (b.x1 - b.x0) * (b.y1 - b.y0))[0];

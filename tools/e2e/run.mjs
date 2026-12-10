@@ -473,6 +473,90 @@ async function mappingScenario(name, options) {
   await context.close();
 }
 
+/** The page's size: the size buttons, what is remembered, and that the geometry (light, covers, drag) is right when the page is drawn smaller. */
+async function scaleScenario(name, options) {
+  const context = await browser.newContext({ ...options, timezoneId: 'Europe/Dublin', locale: 'en-IE' });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  const open = async () => { await page.goto(`${server.url}/?extra=1&mapping=1&energy=1&admin=1&nolens=1${bundleQuery}`); await page.waitForFunction(() => window.harness?.ready); };
+  await open();
+  await page.evaluate(() => localStorage.removeItem('flatwhite-home'));
+  await open();
+  const home = page.locator('flatwhite-home-card');
+  const smaller = home.getByRole('button', { name: /^Smaller/ }), larger = home.getByRole('button', { name: /^Larger/ });
+  const scale = () => home.locator('.home').evaluate(e => e.style.getPropertyValue('--scale'));
+  const remembered = () => page.evaluate(() => JSON.parse(localStorage.getItem('flatwhite-home') || '{}').scale);
+  const measure = () => home.evaluate(h => { const r = h.shadowRoot; return { main: r.querySelector('main').getBoundingClientRect().width, page: document.documentElement.scrollHeight, backdrop: r.querySelector('.backdrop-view').getBoundingClientRect().height, screen: innerHeight }; });
+
+  assert.equal(await scale(), '1');
+  assert.equal(await larger.getAttribute('aria-label'), 'Larger · now 100%');
+  const full = await measure();
+  for (let i = 0; i < 3; i++) await smaller.click();
+  await poll(scale, value => value === '0.7', 'Three taps on Smaller draw the page at 70%');
+  const small = await measure();
+  assert(small.page < full.page * 0.85, `A page at 70% is shorter: ${small.page} against ${full.page}`);
+  assert(small.main >= full.main, `and it uses the width: ${small.main} against ${full.main}`);
+  assert(Math.abs(small.backdrop - small.screen) <= 1, `and the backdrop still fills the screen: ${small.backdrop} against ${small.screen}`);
+  assert.equal(await remembered(), '0.7');
+  await screenshot(home, `${name}-scale-70`);
+
+  // The moving light is drawn at the same place on every panel, wherever it is: a highlight lands where the light is, in each panel's own pixels.
+  const highlights = () => home.evaluate(h => ['.rooms-card', '.media-card', 'flatwhite-tv-card'].map(selector => {
+    const p = h.shadowRoot.querySelector(selector), r = p.getBoundingClientRect(), k = r.width / p.offsetWidth;
+    return [r.left + parseFloat(p.style.getPropertyValue('--px')) * k, r.top + parseFloat(p.style.getPropertyValue('--py')) * k];
+  }));
+  await poll(highlights, spots => spots.every(([x, y]) => Math.abs(x - spots[0][0]) < 1.5 && Math.abs(y - spots[0][1]) < 1.5), 'The highlights agree on where the light is');
+
+  // Customise: every cover lies over its card, and a dragged card follows the pointer one to one.
+  await home.getByRole('button', { name: 'Customise' }).click();
+  const covers = home.locator('.card-edit');
+  await poll(() => covers.count(), n => n > 3, 'Customise covers every card');
+  const misfit = () => home.evaluate(h => [...h.shadowRoot.querySelectorAll('.card-edit')].filter(box => {
+    const a = box.getBoundingClientRect(), b = h.shadowRoot.querySelector(`.bento > [data-card="${box.dataset.id}"]`).getBoundingClientRect();
+    return Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.width - b.width), Math.abs(a.height - b.height)) > 1.5;
+  }).map(box => box.dataset.id));
+  await poll(misfit, list => list.length === 0, 'Each cover lies over its card');
+  const grip = await covers.nth(1).locator('.card-edit-name').boundingBox();
+  const sx = grip.x + grip.width / 2, sy = grip.y + grip.height / 2, corner = () => covers.nth(1).evaluate(e => { const r = e.getBoundingClientRect(); return [r.left, r.top]; });
+  const [left, top] = await corner();
+  await page.mouse.move(sx, sy);
+  await page.mouse.down();
+  for (let i = 1; i <= 8; i++) await page.mouse.move(sx + 25 * i, sy + 15 * i);
+  await poll(corner, ([x, y]) => Math.abs(x - left - 200) < 3 && Math.abs(y - top - 120) < 3, 'The card follows the pointer');
+  for (let i = 7; i >= 0; i--) await page.mouse.move(sx + 25 * i, sy + 15 * i);
+  await page.mouse.up();
+  // A change of size made while customising moves the covers with their cards.
+  await larger.click();
+  await poll(scale, value => value === '0.8', 'Larger, while customising');
+  await poll(misfit, list => list.length === 0, 'The covers follow a change of size');
+  await smaller.click();
+  await poll(scale, value => value === '0.7', 'Smaller, while customising');
+  await poll(misfit, list => list.length === 0, 'The covers follow a change of size back');
+  await home.getByRole('button', { name: 'Cancel' }).click();
+  await count(home.locator('.card-edit'), 0);
+
+  // What a device chose is remembered; going back to the card's own size forgets it.
+  await open();
+  assert.equal(await scale(), '0.7');
+  for (let i = 0; i < 3; i++) await larger.click();
+  await poll(scale, value => value === '1', 'Three taps on Larger are back to normal');
+  assert.equal(await remembered(), undefined);
+
+  // A phone is never too big: no buttons there, but the card's own `scale` still applies.
+  await page.setViewportSize({ width: 390, height: 800 });
+  assert.equal(await smaller.isVisible(), false);
+  await page.evaluate(() => harness.configure({ ...harness.config, scale: 0.8 }));
+  await poll(scale, value => value === '0.8', 'scale in the YAML sets the size');
+  assert.deepEqual(errors, []);
+  report.scenarios.push({ name: `${name}-scale`, result: 'passed', checks: [
+    'size buttons step the page by a tenth and remember it on the device', 'a smaller page keeps the backdrop and the width filled',
+    'moving light drawn where it is on every panel', 'Customise covers over their cards and a card dragged one to one', 'back to the default forgets the choice', 'no buttons on a phone; scale in the YAML applies',
+  ] });
+  await context.close();
+}
+
 async function privacyOnLoad() {
   const context = await browser.newContext({ ...devices['Pixel 10 Pro'] });
   const page = await context.newPage();
@@ -534,8 +618,8 @@ async function performance(churn, nolens) {
 }
 
 try {
-  // E2E_ONLY=mapping runs just the mapped-devices scenarios: a quick check while working on them.
-  const only = process.env.E2E_ONLY === 'mapping';
+  // E2E_ONLY=mapping (the mapped-devices scenarios) or E2E_ONLY=scale (the page's size) runs just those: a quick check while working on them.
+  const only = ['mapping', 'scale'].includes(process.env.E2E_ONLY) ? process.env.E2E_ONLY : '';
   if (!process.argv.includes('--perf-only')) {
     if (!only) {
       await functional('desktop', { viewport: { width: 1280, height: 900 } });
@@ -543,8 +627,12 @@ try {
       await functional('iphone', devices['iPhone 17 Pro']);
       await privacyOnLoad();
     }
-    await mappingScenario('desktop', { viewport: { width: 1280, height: 900 } });
-    await mappingScenario('android', devices['Pixel 10 Pro']);
+    if (!only || only === 'mapping') {
+      await mappingScenario('desktop', { viewport: { width: 1280, height: 900 } });
+      await mappingScenario('android', devices['Pixel 10 Pro']);
+    }
+    // A 12" tablet on the wall: about 1400 CSS pixels wide.
+    if (!only || only === 'scale') await scaleScenario('wall-tablet', { viewport: { width: 1400, height: 900 } });
     if (!only) {
       await wallboxScenario('desktop',{viewport:{width:1280,height:900}});
       await wallboxScenario('android',devices['Pixel 10 Pro']);

@@ -471,6 +471,27 @@ describe('Robot vacuum card with a Dreame: the map still carries the rooms', () 
     expect((root.querySelector('.modes') as HTMLElement).hidden).toBe(false);
     expect([...root.querySelectorAll<HTMLElement>('.mode')].filter(b => !b.hidden).length).toBe(2);
   });
+  test('a tap on the map picks the room under it, whatever size the page is drawn at', () => {
+    const { hass } = dreame();
+    const { root } = mount({ entity: 'vacuum.mova' }, hass);
+    const box = root.querySelector('.map') as HTMLElement;
+    const img = root.querySelector('.map img') as HTMLImageElement;
+    // A 100x100 picture in a box that is 200x200 in its own pixels.
+    for (const [node, props] of [[img, { naturalWidth: 100, naturalHeight: 100 }], [box, { clientWidth: 200, clientHeight: 200, offsetWidth: 200 }]] as const) {
+      for (const [name, value] of Object.entries(props)) Object.defineProperty(node, name, { value });
+    }
+    img.dispatchEvent(new Event('load'));
+    const hall = root.querySelectorAll<HTMLElement>('.pin')[1];
+    for (const scale of [1, 0.5, 1.5]) {
+      // The screen draws the box at `scale`, with its corner at 50,40; a tap is where the room's pin is drawn.
+      box.getBoundingClientRect = () => ({ left: 50, top: 40, width: 200 * scale, height: 200 * scale } as DOMRect);
+      const tap = { bubbles: true, clientX: 50 + parseFloat(hall.style.left) * scale, clientY: 40 + parseFloat(hall.style.top) * scale };
+      box.dispatchEvent(new MouseEvent('click', tap));
+      expect(text(root, '.hint')).toBe('Hall');
+      box.dispatchEvent(new MouseEvent('click', tap));
+      expect(text(root, '.hint')).toBe('Tap rooms on the map to clean just those');
+    }
+  });
   test('other map entities report rooms the same way (xiaomi-style: keyed by id, centre optional)', () => {
     expect(mapRooms({ 16: { x0: 100, y0: 200, x1: 300, y1: 400, name: 'Kitchen' }, 17: { x0: 0, y0: 0 } })).toEqual([
       { id: 16, name: 'Kitchen', icon: 'mdi:floor-plan', x: 200, y: 300, x0: 100, x1: 300, y0: 200, y1: 400 },

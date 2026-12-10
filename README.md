@@ -212,6 +212,7 @@ exclude:                        # entities or areas to leave out of what it find
   - garage
 # discover: false               # turn finding things off and use only what's written here
 # effects: reduced              # matte panels: no backdrop blur, lens, moving light or soft shadows, for weak-GPU tablets
+# scale: 0.8                    # draw everything smaller (or larger) for every device; 1 is normal, see "Size on a wall display"
 name: Alex                      # greeting; defaults to your HA user's first name
 weather: weather.forecast_home
 coffee:
@@ -491,6 +492,20 @@ effects: reduced
 ```
 
 Panels turn matte: no backdrop blur or lens, flat edges instead of the layered shadows, no moving light and no entrance blur, on the overview and inside every appliance card. Readings and controls are unchanged. Leave it out for the full glass.
+
+### Size on a wall display
+
+On a big tablet everything can look too big: fewer cards fit on the screen and you scroll more. You can make the whole page smaller (or larger):
+
+- **On the device.** The two magnifier buttons in the left rail, under the backdrops, make everything a tenth smaller or larger, from 50% to 150%. The choice is remembered on that device only, like the theme and the backdrop, so a wall tablet can sit at 70% while your phone stays at 100%. A phone doesn't show the buttons.
+- **In the YAML**, for every device that hasn't chosen its own size:
+
+```yaml
+type: custom:flatwhite-home-card
+scale: 0.8      # 0.5 to 1.5, or a percentage such as 80%; 1 is the normal size
+```
+
+The page lays itself out again for the room it now has, so a smaller size also fits more on each row where there is space. A device's own choice wins over `scale`, and stepping back to the YAML's size forgets it. Only the Flatwhite page changes size: Home Assistant's own header, sidebar and dialogs stay as they are.
 
 ### Choosing a car
 

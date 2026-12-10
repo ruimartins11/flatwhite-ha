@@ -118,7 +118,7 @@ if (params.has('mapping')) {
 if (params.has('energy')) config.energy = {flow:{solar:'sensor.solar_power',battery:'sensor.battery_power',charger:'sensor.wallbox_power'}};
 if (params.has('device')) config.car = { device: params.get('device') };
 const hass = {
-  states, entities, devices, areas, floors: {}, user: { name: 'Sam' }, locale: { language: 'en-IE' }, themes: { darkMode: params.has('dark') }, connection: { connected: true },
+  states, entities, devices, areas, floors: {}, user: { name: 'Sam', ...(params.has('admin') ? { is_admin: true } : {}) }, locale: { language: 'en-IE' }, themes: { darkMode: params.has('dark') }, connection: { connected: true },
   services: { roborock: { get_maps: {} } },
   async callWS(request) {
     if(request.type==='call_service'&&request.service==='get_maps') return { context: {}, response: { 'vacuum.roborock_s7': { maps: [

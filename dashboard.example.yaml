@@ -31,6 +31,9 @@ views:
           - { entity: media_player.sonos_one, name: Sonos One, room: living_room }
           - { entity: media_player.tv, name: TV, room: living_room }
           - { entity: media_player.homepod_mini, name: HomePod mini, room: bedroom }
+        covers:
+          - { entity: cover.living_room_blinds, name: Blinds, room: living_room }
+          - { entity: cover.garage_door, name: Garage door, room: garage, icon: mdi:garage }
         # effects: reduced          # optional: matte panels for weak-GPU tablets (see README)
         # scale: 0.8                # optional: draw everything smaller (0.5 to 1.5) on a big wall tablet (see README)
         tesla: { prefix: my_model_3, name: Model 3 }

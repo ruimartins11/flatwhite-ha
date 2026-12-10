@@ -775,6 +775,124 @@ async function layoutScenario(name, options) {
   await context.close();
 }
 
+async function coversScenario(name, options) {
+  const context = await browser.newContext({ ...options, timezoneId: 'Europe/Dublin', locale: 'en-IE' });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`${server.url}/?covers=1&extra=1&admin=1&nolens=1${bundleQuery}`);
+  await page.waitForFunction(() => window.harness?.ready);
+  await page.evaluate(() => harness.patch('sensor.unrelated_1', '5'));
+  await page.waitForTimeout(500);
+  const home = page.locator('flatwhite-home-card');
+  const section = home.locator('.covers-section');
+  const tile = id => home.locator(`.cover-tile[data-entity="${id}"]`);
+  const state = id => tile(id).locator('.device-state');
+  const sent = service => callLog(page).then(calls => calls.filter(call => call.domain === 'cover' && call.service === service));
+  const titles = () => home.locator('.activity .activity-title').allTextContents();
+
+  // Found on its own, by area, each with the controls it can use.
+  await reveal(page, section);
+  await count(section.locator('.cover-tile'), 4);
+  assert.deepEqual(await section.locator('.cover-tile').evaluateAll(tiles => tiles.map(t => [t.dataset.name, t.querySelector('.device-state').textContent])), [
+    ['Blinds', '60% open'], ['Shutter', 'Closed'], ['Venetian', 'Open'], ['Door', 'Closed'],
+  ]);
+  await text(section.locator('.section-heading span'), '2 open');
+  const labels = id => tile(id).locator('.cover-action:not([hidden])').evaluateAll(buttons => buttons.map(b => [b.getAttribute('aria-label'), b.disabled]));
+  assert.deepEqual(await labels('cover.kitchen_shutter'), [['Open Shutter', false], ['Stop Shutter', false], ['Close Shutter', true]]);
+  assert.deepEqual(await labels('cover.garage_door'), [['Open Door', false], ['Close Door', true]]);
+  assert.equal(await tile('cover.garage_door').locator('.cover-slider:not(.tilt)').isVisible(), false, 'A garage door has no slider');
+  assert.equal(await tile('cover.living_venetian').locator('.cover-slider.tilt').isVisible(), true, 'a blind that tilts has a tilt slider');
+  assert.equal(await tile('cover.living_blinds').locator('.cover-slider.tilt').isVisible(), false);
+
+  // A button sets the cover off, and the tile follows it there.
+  await tile('cover.kitchen_shutter').getByRole('button', { name: 'Open Shutter', exact: true }).click();
+  assert.deepEqual((await poll(() => sent('open_cover'), calls => calls.length === 1, 'Open is sent'))[0].data, { entity_id: 'cover.kitchen_shutter' });
+  await poll(() => state('cover.kitchen_shutter').textContent(), s => s === 'Opening · 0%', 'The tile says it is opening');
+  await poll(() => state('cover.kitchen_shutter').textContent(), s => s === 'Open', 'and then that it is open');
+  assert.equal(await tile('cover.kitchen_shutter').locator('.cover-slider:not(.tilt) input').inputValue(), '100');
+  await text(section.locator('.section-heading span'), '3 open');
+
+  // The slider: the tile follows the finger, the cover is told once, on letting go.
+  await clear(page);
+  const slider = tile('cover.living_blinds').locator('.cover-slider:not(.tilt) input');
+  const aimAt = async (locator, tileLocator) => {
+    // Real mouse input needs the control where it is drawn: bring its tile on screen and wait for the page to stop scrolling.
+    await reveal(page, tileLocator);
+    let last;
+    await poll(async () => { const y = await page.evaluate(() => scrollY); const still = y === last; last = y; await sleep(120); return still; }, Boolean, 'The page stops scrolling');
+    const box = await locator.boundingBox();
+    assert(box.y >= 0 && box.y + box.height <= page.viewportSize().height, `The control is on the screen: ${JSON.stringify(box)}`);
+    return (fraction) => [box.x + box.width * fraction, box.y + box.height / 2];
+  };
+  const at = await aimAt(slider, tile('cover.living_blinds'));
+  await page.mouse.move(...at(0.6));
+  await page.mouse.down();
+  await page.mouse.move(...at(0.25), { steps: 8 });
+  await poll(() => state('cover.living_blinds').textContent(), s => /^\d+% open$/.test(s) && Math.abs(parseInt(s) - 25) <= 4, 'The tile follows the slider');
+  await page.waitForTimeout(400);
+  assert.equal((await sent('set_cover_position')).length, 0, 'The cover is not told all along the way');
+  await page.mouse.up();
+  const positions = await poll(() => sent('set_cover_position'), calls => calls.length === 1, 'The position is sent once, on letting go');
+  assert(positions[0].data.entity_id === 'cover.living_blinds' && Math.abs(positions[0].data.position - 25) <= 4, JSON.stringify(positions[0]));
+  await poll(() => state('cover.living_blinds').textContent(), s => s.startsWith('Closing to '), 'The tile says where it is going');
+  assert(Math.abs(Number(await slider.inputValue()) - 25) <= 4, 'and the slider stays where it was put');
+  await poll(() => state('cover.living_blinds').textContent(), s => /^\d+% open$/.test(s), 'and when it has got there');
+
+  // A tilt is a slider of its own.
+  const tilt = tile('cover.living_venetian').locator('.cover-slider.tilt input');
+  assert.equal(await tilt.inputValue(), '40');
+  const tiltAt = await aimAt(tilt, tile('cover.living_venetian'));
+  await page.mouse.click(...tiltAt(0.8));
+  const tilts = await poll(() => sent('set_cover_tilt_position'), calls => calls.length === 1, 'A tilt is sent');
+  assert(tilts[0].data.entity_id === 'cover.living_venetian' && Math.abs(tilts[0].data.tilt_position - 80) <= 4, JSON.stringify(tilts[0]));
+
+  // What is on the move is told under Happening now, and can be stopped from there.
+  await clear(page);
+  await tile('cover.living_blinds').getByRole('button', { name: 'Open Blinds', exact: true }).click();
+  await poll(titles, list => list.includes('Blinds opening'), 'A cover on the move is told under Happening now');
+  await home.locator('.activity-control[aria-label="Stop Blinds"]').click();
+  assert.deepEqual((await poll(() => sent('stop_cover'), calls => calls.length === 1, 'Stop is sent from there'))[0].data, { entity_id: 'cover.living_blinds' });
+  await poll(titles, list => !list.includes('Blinds opening'), 'and the capsule goes');
+
+  // A garage door is opened on a second tap, as a car is unlocked; left open, it is told too, with its room.
+  await clear(page);
+  await tile('cover.garage_door').getByRole('button', { name: 'Open Door', exact: true }).click();
+  await poll(() => state('cover.garage_door').textContent(), s => s === 'Tap again to open', 'A garage door asks for a second tap');
+  assert.equal((await sent('open_cover')).length, 0, 'and is not told to open before it');
+  await tile('cover.garage_door').getByRole('button', { name: 'Tap again to open Door', exact: true }).click();
+  assert.deepEqual((await poll(() => sent('open_cover'), calls => calls.length === 1, 'The second tap opens it'))[0].data, { entity_id: 'cover.garage_door' });
+  await poll(titles, list => list.includes('Door open'), 'A garage door left open is told under Happening now');
+  assert.equal(await home.locator('.activity', { hasText: 'Door open' }).locator('.activity-control').count(), 0, 'with nothing to press: closing it is done on its tile');
+  await poll(() => home.locator('.room-row', { hasText: 'Garage' }).locator('.room-detail').textContent(), s => s.includes('Door open'), 'and in its room on the Rooms card');
+
+  // Its room page has just its own.
+  await home.locator('.nav-item', { hasText: 'Garage' }).click();
+  await poll(() => home.locator('.covers-section h2').textContent(), s => s === 'Room covers', 'A room page has its own covers');
+  await count(home.locator('.cover-tile'), 1);
+  assert.match(await home.locator('.summary').textContent(), /(^| · )1 cover$/);
+  await home.locator('.nav-item', { hasText: 'Overview' }).click();
+  await count(home.locator('.cover-tile'), 4);
+
+  // In Customise each cover has an eye, like a light, to leave it out.
+  await home.getByRole('button', { name: 'Customise' }).click();
+  const eye = home.locator('.entity-eye[data-id="cover.garage_door"]');
+  await poll(() => eye.count(), n => n === 1, 'A cover has an eye in Customise');
+  await eye.click();
+  await poll(() => tile('cover.garage_door').evaluate(t => t.classList.contains('left-out')), Boolean, 'A cover left out fades');
+  await home.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await home.getByRole('button', { name: 'Discard', exact: true }).click();
+  await poll(() => tile('cover.garage_door').evaluate(t => !t.classList.contains('left-out')), Boolean, 'and comes back when the changes are dropped');
+  assert.deepEqual(errors, []);
+  report.scenarios.push({ name: `${name}-covers`, result: 'passed', checks: [
+    'found by area with the controls each can use (Stop and a slider only where the cover has them)', 'a button sets a cover off and its tile follows it there',
+    'a slider tells the cover once, on letting go, and stays where it was put', 'a tilt slider', 'a cover on the move, or a garage door left open, under Happening now and on the Rooms card',
+    'a garage door opens on a second tap', 'a room page with its own covers', 'an eye in Customise',
+  ] });
+  await context.close();
+}
+
 async function privacyOnLoad() {
   const context = await browser.newContext({ ...devices['Pixel 10 Pro'] });
   const page = await context.newPage();
@@ -836,8 +954,8 @@ async function performance(churn, nolens) {
 }
 
 try {
-  // E2E_ONLY=mapping (the mapped-devices scenarios), E2E_ONLY=scale (the page's size), E2E_ONLY=sizes (the cards') or E2E_ONLY=layout (their places) runs just those: a quick check while working on them.
-  const only = ['mapping', 'scale', 'sizes', 'layout'].includes(process.env.E2E_ONLY) ? process.env.E2E_ONLY : '';
+  // E2E_ONLY=mapping (the mapped-devices scenarios), E2E_ONLY=scale (the page's size), E2E_ONLY=sizes (the cards'), E2E_ONLY=layout (their places) or E2E_ONLY=covers (the covers) runs just those: a quick check while working on them.
+  const only = ['mapping', 'scale', 'sizes', 'layout', 'covers'].includes(process.env.E2E_ONLY) ? process.env.E2E_ONLY : '';
   if (!process.argv.includes('--perf-only')) {
     if (!only) {
       await functional('desktop', { viewport: { width: 1280, height: 900 } });
@@ -853,6 +971,10 @@ try {
     if (!only || only === 'scale') await scaleScenario('wall-tablet', { viewport: { width: 1400, height: 900 } });
     if (!only || only === 'sizes') await sizeScenario('wall-tablet', { viewport: { width: 1400, height: 900 } });
     if (!only || only === 'layout') await layoutScenario('wall-tablet', { viewport: { width: 1400, height: 900 } });
+    if (!only || only === 'covers') {
+      await coversScenario('desktop', { viewport: { width: 1280, height: 900 } });
+      await coversScenario('android', devices['Pixel 10 Pro']);
+    }
     if (!only) {
       await wallboxScenario('desktop',{viewport:{width:1280,height:900}});
       await wallboxScenario('android',devices['Pixel 10 Pro']);

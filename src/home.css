@@ -265,6 +265,43 @@ h2 { font-size: 20px; letter-spacing: -.022em; font-weight: 650; margin: 0; }
 .climate-tile.on.mode-cool::after { background: radial-gradient(160px circle at 41px 41px, rgba(110, 185, 255, .85), transparent 70%), radial-gradient(360px circle at var(--px, 20%) var(--py, -30%), var(--spec) 0%, transparent 60%); }
 .climate-tile.on.mode-heat { --active: #ff7a1a; --active-fg: #fff; --glow: rgba(255, 122, 26, .45); }
 
+/* ---------- Covers: the light tile, with Open / Stop / Close and a slider for how far ---------- */
+.bento > .covers-section { order: 7; grid-column: 1 / -1; }
+.bento.room-page > .covers-section { order: 9; grid-column: 1 / -1; }
+.covers-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.cover-tile { gap: 0; }
+.cover-tile .device-state { text-align: right; }
+/* What it is (open or shut) is shown, not pressed: the buttons below do the work. */
+.cover-icon { flex: none; width: 50px; height: 50px; border-radius: 50%; display: grid; place-items: center; color: var(--fg); background: var(--well); box-shadow: inset 0 1px 0 var(--rim-soft), inset 0 0 0 1px var(--rim-low); }
+.cover-icon ha-icon { --mdc-icon-size: 24px; }
+.cover-room { font-size: 12px; font-weight: 600; color: var(--muted); padding-top: 3px; }
+.cover-actions { display: flex; gap: 4px; padding: 4px; margin-top: 14px; border-radius: 999px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim-low); }
+.cover-action { flex: 1; min-width: 0; height: 36px; border: 0; border-radius: 999px; display: grid; place-items: center; color: var(--fg); background: transparent; }
+.cover-action ha-icon { --mdc-icon-size: 20px; }
+.cover-action:disabled { opacity: .35; }
+@media (hover: hover) { .cover-action:hover:not(:disabled) { background: var(--well-hover); } }
+/* An entry waiting for its second tap, like a car's Unlock. */
+.cover-action.armed:not(:disabled) { color: var(--active-fg); background: var(--active); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 6px 16px -8px var(--glow); }
+.cover-actions[hidden], .cover-action[hidden], .cover-slider[hidden] { display: none; }
+.cover-slider { display: flex; align-items: center; gap: 10px; margin-top: auto; padding-top: 14px; min-width: 0; }
+.cover-slider.tilt { margin-top: 0; padding-top: 8px; }
+.cover-slider input { flex: 1; width: 100%; min-width: 0; --fill: var(--track); }
+.cover-slider-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+/* Open covers are lit like the lights are, in a cool blue so the two read apart. */
+.cover-tile.on { --active: #0a9fd6; --active-fg: #fff; --glow: rgba(10, 159, 214, .45); background: linear-gradient(165deg, rgba(100, 200, 255, .45) 0%, rgba(100, 200, 255, .1) 58%, transparent 100%), var(--glass-strong); }
+.dark .cover-tile.on { background: linear-gradient(165deg, rgba(48, 176, 230, .32) 0%, rgba(48, 176, 230, .08) 58%, transparent 100%), var(--glass-strong); }
+.cover-tile.on::after { background: radial-gradient(160px circle at 41px 41px, rgba(110, 205, 255, .85), transparent 70%), radial-gradient(360px circle at var(--px, 20%) var(--py, -30%), var(--spec) 0%, transparent 60%); }
+.cover-tile.on .cover-icon { background: var(--active); color: var(--active-fg); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6), 0 0 0 1px rgba(255, 255, 255, .2), 0 10px 26px -6px var(--glow); }
+.cover-tile.on .cover-slider input { --fill: var(--active); }
+@media (prefers-reduced-motion: no-preference) {
+  .cover-tile.moving .cover-icon { animation: cover-moving 1.6s ease-in-out infinite; }
+  :host([effects="reduced"]) .cover-tile.moving .cover-icon { animation: none; }
+}
+@keyframes cover-moving { 50% { transform: scale(.9); opacity: .75; } }
+/* Customising: the eye sits at the foot of the tile, so the (inert) controls stop short of it. */
+.home[data-customising] .cover-tile .cover-actions, .home[data-customising] .cover-tile .cover-slider { margin-right: 34px; }
+@media (pointer: coarse) { .home[data-customising] .cover-tile .cover-actions, .home[data-customising] .cover-tile .cover-slider { margin-right: 40px; } }
+
 /* ---------- Glances, empty, errors ---------- */
 .glances { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
 .glance { display: flex; align-items: center; gap: 12px; text-align: left; color: var(--fg); padding: 16px 18px; border-radius: 26px; min-width: 0; }

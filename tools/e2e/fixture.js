@@ -28,6 +28,15 @@ if (params.has('climate')) {
   }, {area_id: 'kitchen'});
 }
 
+if (params.has('covers')) {
+  // A blind with a position, a shutter, a venetian blind that also tilts, and a garage door that only opens and closes.
+  const base = { current_position: 60, supported_features: 15 };
+  add('cover.living_blinds', 'open', { ...base, friendly_name: 'Living room blinds', device_class: 'blind' }, { platform: 'shelly', area_id: 'living' });
+  add('cover.kitchen_shutter', 'closed', { ...base, current_position: 0, friendly_name: 'Kitchen shutter', device_class: 'shutter' }, { platform: 'shelly', area_id: 'kitchen' });
+  add('cover.living_venetian', 'open', { ...base, current_position: 100, supported_features: 15 | 128, current_tilt_position: 40, friendly_name: 'Living room venetian', device_class: 'blind' }, { platform: 'shelly', area_id: 'living' });
+  add('cover.garage_door', 'closed', { supported_features: 3, friendly_name: 'Garage door', device_class: 'garage' }, { platform: 'shelly', area_id: 'garage' });
+}
+
 if (params.get('extra') === '1') {
   const carRows = [
     ['sensor', 'batterie', 'battery', '64', { unit_of_measurement: '%' }],
@@ -151,6 +160,7 @@ const hass = {
           publish();
         } else if (domain === 'climate' && service === 'set_hvac_mode') patch(id, data.hvac_mode);
         else if (domain === 'select') patch(id, data.option);
+        else if (domain === 'cover') moveCover(id, service, data);
         else if (service === 'turn_on' || service === 'turn_off') patch(id, service === 'turn_on' ? 'on' : 'off');
       }
     }, 350);
@@ -158,6 +168,22 @@ const hass = {
 };
 function publish() { card.hass = { ...hass, states: { ...states } }; }
 function patch(id, state) { states[id] = { ...states[id], state }; publish(); }
+// A cover sets off at once and gets there a moment later, as a real one does; stopping leaves it where it is.
+const coverTimers = {};
+function moveCover(id, service, data) {
+  clearTimeout(coverTimers[id]);
+  const attributes = states[id].attributes, hasPosition = 'current_position' in attributes;
+  const now = Number(attributes.current_position ?? (states[id].state === 'closed' ? 0 : 100));
+  const target = service === 'open_cover' ? 100 : service === 'close_cover' ? 0 : service === 'set_cover_position' ? data.position : now;
+  const arrive = () => {
+    states[id] = { ...states[id], state: target === 0 ? 'closed' : 'open', attributes: { ...attributes, ...(hasPosition ? { current_position: target } : {}), ...(service === 'set_cover_tilt_position' ? { current_tilt_position: data.tilt_position } : {}) } };
+    publish();
+  };
+  if (target === now) return arrive();
+  states[id] = { ...states[id], state: target > now ? 'opening' : 'closing' };
+  publish();
+  coverTimers[id] = setTimeout(arrive, 1500);
+}
 card.setConfig(config);
 document.body.append(card);
 publish();

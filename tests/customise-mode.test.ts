@@ -348,7 +348,7 @@ describe('orderEdit', () => {
   });
   test('the overview put back in the order it always had leaves no customise behind', () => {
     const base = { type: HOME };
-    const natural = ['weather', 'rooms', 'media', 'coffee', 'tv', 'lights', 'network', 'climate', 'dishwasher', 'tesla', 'vacuum', 'printer', 'camera', 'energy'] as const;
+    const natural = ['weather', 'rooms', 'media', 'coffee', 'tv', 'lights', 'network', 'climate', 'covers', 'dishwasher', 'tesla', 'vacuum', 'printer', 'camera', 'energy'] as const;
     expect(orderEdit('overviewOrder', [...natural], CARD_KEYS)).toEqual({ kind: 'overviewOrder', order: [] });
     expect(applyEdits({ ...base, customise: { overview: { order: ['energy'] } } }, [orderEdit('overviewOrder', [...natural], CARD_KEYS)])).toEqual(base);
   });

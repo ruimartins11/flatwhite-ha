@@ -769,3 +769,261 @@ describe('Card sizes on the overview', async () => {
     });
   });
 });
+
+describe('Covers', async () => {
+  const { CoverControls, CoverSection } = await import('../src/cover');
+  const { FlatwhiteHomeCard } = await import('../src/home');
+  const [OPEN, CLOSE, SET_POSITION, STOP, SET_TILT_POSITION] = [1, 2, 4, 8, 128];
+  const ent = (entity_id: string, state: string, attributes: Record<string, unknown> = {}) => ({ entity_id, state, attributes });
+  const blinds = (state = 'open', attributes: Record<string, unknown> = {}) => ent('cover.living_blinds', state, {
+    friendly_name: 'Living room blinds', device_class: 'blind', supported_features: OPEN | CLOSE | SET_POSITION | STOP, current_position: 60, ...attributes,
+  });
+  const garage = (state = 'closed', attributes: Record<string, unknown> = {}) => ent('cover.garage_door', state, { friendly_name: 'Garage door', device_class: 'garage', supported_features: OPEN | CLOSE, ...attributes });
+  const world = (...entities: ReturnType<typeof ent>[]) => {
+    const calls: [string, string, any][] = [];
+    const hass = {
+      states: Object.fromEntries(entities.map(e => [e.entity_id, e])),
+      user: { name: 'Sam' }, locale: { language: 'en-IE' }, themes: { darkMode: false }, connection: { connected: true },
+      callService: async (domain: string, service: string, data: unknown) => { calls.push([domain, service, data]); }, callWS: async () => ({}),
+    };
+    return { hass, calls };
+  };
+  const type = (input: HTMLInputElement, event: 'input' | 'change', value: string) => { input.value = value; input.dispatchEvent(new Event(event, { bubbles: true })); };
+
+  describe('the tile', () => {
+    const setup = (entities: ReturnType<typeof ent>[], list: { entity: string; name: string; room?: string; icon?: string }[]) => {
+      const { hass, calls } = world(...entities);
+      const errors: string[] = [];
+      let section!: InstanceType<typeof CoverSection>;
+      const controls = new CoverControls(() => hass as any, () => { section.data = hass as any; }, message => errors.push(message));
+      section = new CoverSection(list, controls, { title: 'Covers', roomName: id => ({ living: 'Living room' } as Record<string, string>)[id], hidden: new Set() });
+      document.body.append(section.element);
+      section.data = hass as any;
+      const tile = (id: string) => section.element.querySelector(`[data-entity="${id}"]`) as HTMLElement;
+      const part = (id: string, selector: string) => tile(id).querySelector(selector) as HTMLElement;
+      return { section, hass, calls, errors, tile, part };
+    };
+    const listed = [{ entity: 'cover.living_blinds', name: 'Blinds', room: 'living' }, { entity: 'cover.garage_door', name: 'Garage door' }];
+
+    test('a blind says how open it is, and has Open, Stop and Close and a slider for how far', () => {
+      const { section, tile, part } = setup([blinds(), garage()], listed);
+      expect(part('cover.living_blinds', '.device-state').textContent).toBe('60% open');
+      expect(part('cover.living_blinds', '.cover-room').textContent).toBe('Living room');
+      expect(tile('cover.living_blinds').classList.contains('on')).toBe(true);
+      expect(part('cover.living_blinds', '.cover-icon ha-icon').getAttribute('icon')).toBe('mdi:blinds-open');
+      const buttons = [...tile('cover.living_blinds').querySelectorAll<HTMLButtonElement>('.cover-action')];
+      expect(buttons.map(b => [b.getAttribute('aria-label'), b.disabled, b.hidden])).toEqual([['Open Blinds', false, false], ['Stop Blinds', false, false], ['Close Blinds', false, false]]);
+      const slider = part('cover.living_blinds', '.cover-slider:not(.tilt)') as HTMLElement;
+      expect(slider.hidden).toBe(false);
+      expect((slider.querySelector('input') as HTMLInputElement).value).toBe('60');
+      expect(slider.querySelector('input')!.getAttribute('aria-valuetext')).toBe('60% open');
+      expect(part('cover.living_blinds', '.cover-slider.tilt').hidden).toBe(true);
+      expect(section.element.querySelector('.section-heading span')?.textContent).toBe('1 open');
+    });
+
+    test('a garage door that only opens and closes has no Stop and no slider, and is shut', () => {
+      const { tile, part } = setup([blinds(), garage()], listed);
+      expect(tile('cover.garage_door').classList.contains('on')).toBe(false);
+      expect(part('cover.garage_door', '.device-state').textContent).toBe('Closed');
+      expect(part('cover.garage_door', '.cover-icon ha-icon').getAttribute('icon')).toBe('mdi:garage');
+      expect(tile('cover.garage_door').querySelector<HTMLElement>('[aria-label="Stop Garage door"]')!.hidden).toBe(true);
+      expect(tile('cover.garage_door').querySelector<HTMLButtonElement>('[aria-label="Close Garage door"]')!.disabled).toBe(true);
+      expect(tile('cover.garage_door').querySelector<HTMLButtonElement>('[aria-label="Open Garage door"]')!.disabled).toBe(false);
+      expect(part('cover.garage_door', '.cover-slider:not(.tilt)').hidden).toBe(true);
+      expect(part('cover.garage_door', '.cover-room')).toBeNull();
+    });
+
+    test('the buttons call the cover services', async () => {
+      const { tile, calls } = setup([blinds(), garage()], listed);
+      for (const label of ['Open Blinds', 'Stop Blinds', 'Close Blinds']) tile('cover.living_blinds').querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click();
+      await settle();
+      expect(calls).toEqual([
+        ['cover', 'open_cover', { entity_id: 'cover.living_blinds' }], ['cover', 'stop_cover', { entity_id: 'cover.living_blinds' }], ['cover', 'close_cover', { entity_id: 'cover.living_blinds' }],
+      ]);
+    });
+
+    test('a garage door is opened on a second tap, as a car is unlocked', async () => {
+      const { tile, part, calls } = setup([blinds(), garage()], listed);
+      const open = () => tile('cover.garage_door').querySelector<HTMLButtonElement>('.cover-action:first-child')!;
+      expect(open().getAttribute('aria-label')).toBe('Open Garage door');
+      open().click();
+      await settle();
+      expect(calls).toEqual([]);
+      expect(part('cover.garage_door', '.device-state').textContent).toBe('Tap again to open');
+      expect(open().getAttribute('aria-label')).toBe('Tap again to open Garage door');
+      expect(open().classList.contains('armed')).toBe(true);
+      expect(open().querySelector('ha-icon')!.getAttribute('icon')).toBe('mdi:check');
+      open().click();
+      await settle();
+      expect(calls).toEqual([['cover', 'open_cover', { entity_id: 'cover.garage_door' }]]);
+      expect(open().classList.contains('armed')).toBe(false);
+      expect(open().getAttribute('aria-label')).toBe('Open Garage door');
+      expect(open().querySelector('ha-icon')!.getAttribute('icon')).toBe('mdi:arrow-up');
+      expect(part('cover.garage_door', '.device-state').textContent).toBe('Closed');
+    });
+
+    test('the slider tells the cover on letting go, not on the way, and the tile goes with it at once', async () => {
+      const { tile, part, calls, hass, section } = setup([blinds()], listed.slice(0, 1));
+      const slider = part('cover.living_blinds', '.cover-slider:not(.tilt) input') as HTMLInputElement;
+      type(slider, 'input', '20');
+      expect(part('cover.living_blinds', '.device-state').textContent).toBe('20% open');
+      expect(calls).toEqual([]);
+      type(slider, 'change', '20');
+      await settle();
+      expect(calls).toEqual([['cover', 'set_cover_position', { entity_id: 'cover.living_blinds', position: 20 }]]);
+      expect(part('cover.living_blinds', '.device-state').textContent).toBe('Closing to 20%');
+      // The cover hasn't moved yet: the slider stays where it was put.
+      section.data = again(hass) as any;
+      expect(slider.value).toBe('20');
+      expect(tile('cover.living_blinds').classList.contains('moving')).toBe(false);
+      // Then it sets off, and says where it is.
+      hass.states['cover.living_blinds'] = blinds('closing', { current_position: 55 });
+      section.data = again(hass) as any;
+      expect(part('cover.living_blinds', '.device-state').textContent).toBe('Closing to 20%');
+      expect(slider.value).toBe('20');
+      expect(tile('cover.living_blinds').classList.contains('moving')).toBe(true);
+    });
+
+    test('from the keyboard the cover is told when the key is let go, not for every step of a held key', async () => {
+      const { part, calls } = setup([blinds()], listed.slice(0, 1));
+      const slider = part('cover.living_blinds', '.cover-slider:not(.tilt) input') as HTMLInputElement;
+      slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+      for (const value of ['55', '50', '45']) { type(slider, 'input', value); type(slider, 'change', value); }
+      await settle();
+      expect(calls).toEqual([]);
+      expect(part('cover.living_blinds', '.device-state').textContent).toBe('45% open');
+      expect(slider.getAttribute('aria-valuetext')).toBe('45% open');
+      slider.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowLeft', bubbles: true }));
+      await settle();
+      expect(calls).toEqual([['cover', 'set_cover_position', { entity_id: 'cover.living_blinds', position: 45 }]]);
+      // A key that isn't one of the slider's leaves the slider telling the cover as soon as it is let go.
+      slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true }));
+      type(slider, 'change', '30');
+      await settle();
+      expect(calls.length).toBe(2);
+    });
+
+    test('a tilt slider ends up the same way', async () => {
+      const { part, calls } = setup([blinds('open', { supported_features: OPEN | CLOSE | SET_POSITION | STOP | SET_TILT_POSITION, current_tilt_position: 45 })], listed.slice(0, 1));
+      const slider = part('cover.living_blinds', '.cover-slider.tilt input') as HTMLInputElement;
+      slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      type(slider, 'change', '46');
+      await settle();
+      expect(calls).toEqual([]);
+      slider.dispatchEvent(new Event('blur'));
+      await settle();
+      expect(calls).toEqual([['cover', 'set_cover_tilt_position', { entity_id: 'cover.living_blinds', tilt_position: 46 }]]);
+    });
+
+    test('a cover with a tilt has a slider for it', async () => {
+      const { part, calls } = setup([blinds('open', { supported_features: OPEN | CLOSE | SET_POSITION | STOP | SET_TILT_POSITION, current_tilt_position: 45 })], listed.slice(0, 1));
+      const row = part('cover.living_blinds', '.cover-slider.tilt');
+      expect(row.hidden).toBe(false);
+      const slider = row.querySelector('input') as HTMLInputElement;
+      expect([slider.getAttribute('aria-label'), slider.value]).toEqual(['Blinds tilt', '45']);
+      type(slider, 'change', '80');
+      await settle();
+      expect(calls).toEqual([['cover', 'set_cover_tilt_position', { entity_id: 'cover.living_blinds', tilt_position: 80 }]]);
+    });
+
+    test('one that is unavailable says so and cannot be used', () => {
+      const { part, tile } = setup([ent('cover.living_blinds', 'unavailable', { supported_features: OPEN | CLOSE | SET_POSITION | STOP })], listed.slice(0, 1));
+      expect(part('cover.living_blinds', '.device-state').textContent).toBe('Unavailable');
+      expect([...tile('cover.living_blinds').querySelectorAll<HTMLButtonElement>('.cover-action')].map(b => b.disabled)).toEqual([true, true, true]);
+      expect((part('cover.living_blinds', '.cover-slider input') as HTMLInputElement).disabled).toBe(true);
+      expect(tile('cover.living_blinds').classList.contains('on')).toBe(false);
+    });
+
+    test('a cover that does not answer is reported', async () => {
+      const { tile, errors, hass } = setup([blinds()], listed.slice(0, 1));
+      hass.callService = async () => { throw new Error('offline'); };
+      tile('cover.living_blinds').querySelector<HTMLButtonElement>('[aria-label="Close Blinds"]')!.click();
+      await settle();
+      expect(errors).toEqual(['That cover did not respond. Please try again.']);
+    });
+
+    test('an identical update changes no DOM node', () => {
+      const { section, hass } = setup([blinds(), garage('open', { device_class: 'garage' })], listed);
+      expect(domChanges(section.element, () => { section.data = again(hass) as any; })).toBe(0);
+    });
+  });
+
+  describe('on the home card', () => {
+    const rooms = [{ id: 'living', name: 'Living room', icon: 'mdi:sofa' }, { id: 'garage', name: 'Garage', icon: 'mdi:garage' }];
+    const covers = [{ entity: 'cover.living_blinds', name: 'Blinds', room: 'living' }, { entity: 'cover.garage_door', name: 'Garage door', room: 'garage' }, { entity: 'cover.attic_hatch' }];
+    const hatch = () => ent('cover.attic_hatch', 'closed', { friendly_name: 'Attic hatch', supported_features: OPEN | CLOSE });
+    const setup = async (entities: ReturnType<typeof ent>[], extra: Record<string, unknown> = {}) => {
+      const card = mount<any>(FlatwhiteHomeCard);
+      card.setConfig({ discover: false, rooms, covers, ...extra });
+      document.body.append(card);
+      const { hass, calls } = world(...entities);
+      card.hass = hass;
+      await settle();
+      return { card, hass, calls, root: card.shadowRoot as ShadowRoot };
+    };
+    const names = (root: ParentNode) => [...root.querySelectorAll('.cover-tile')].map(t => (t as HTMLElement).dataset.name);
+
+    test('the overview has them all, under Covers, each with its room; a cover the YAML does not name has the name Home Assistant gives it', async () => {
+      const { root } = await setup([blinds(), garage(), hatch()]);
+      const section = root.querySelector('.covers-section') as HTMLElement;
+      expect(section.dataset.card).toBe('covers');
+      expect(section.querySelector('h2')?.textContent).toBe('Covers');
+      expect(names(root)).toEqual(['Blinds', 'Garage door', 'Attic hatch']);
+      expect([...section.querySelectorAll('.cover-room')].map(r => r.textContent)).toEqual(['Living room', 'Garage']);
+    });
+
+    test('a room page has only its own', async () => {
+      const { root } = await setup([blinds(), garage(), hatch()]);
+      ([...root.querySelectorAll('.room-open')][1] as HTMLElement).click();
+      await settle();
+      expect(root.querySelector('.covers-section h2')?.textContent).toBe('Room covers');
+      expect(names(root)).toEqual(['Garage door']);
+      expect(root.querySelector('.covers-section')!.hasAttribute('data-card')).toBe(false);
+      expect(root.querySelector('.cover-room')).toBeNull();
+      expect(root.querySelector('.summary')?.textContent).toBe('1 cover');
+    });
+
+    test('one left out in Customise is gone, and the card can be hidden from the overview', async () => {
+      const left = await setup([blinds(), garage(), hatch()], { customise: { hidden_entities: ['cover.garage_door'] } });
+      expect(names(left.root)).toEqual(['Blinds', 'Attic hatch']);
+      document.body.replaceChildren();
+      const hidden = await setup([blinds(), garage(), hatch()], { customise: { overview: { hidden: ['covers'] } } });
+      expect(hidden.root.querySelector('.covers-section')).toBeNull();
+    });
+
+    test('a card of its own to size and place like the others', async () => {
+      const { root } = await setup([blinds(), garage(), hatch()], { customise: { overview: { sizes: { covers: { width: 6 } } } } });
+      const section = root.querySelector('.covers-section') as HTMLElement;
+      expect([section.dataset.w, section.style.getPropertyValue('--w')]).toEqual(['', '6']);
+    });
+
+    test('what is on the move, or a garage door left open, is told under Happening now; a blind that is just open is not', async () => {
+      const { root, calls } = await setup([blinds('closing', { current_position: 50 }), garage('open'), hatch(), ent('cover.other', 'open', { device_class: 'blind' })]);
+      const items = [...root.querySelectorAll('.activity')];
+      expect(items.map(a => [a.querySelector('.activity-title')?.textContent, a.querySelector('.activity-detail')?.textContent])).toEqual([
+        ['Blinds closing', 'Living room'], ['Garage door open', 'Garage'],
+      ]);
+      // The one on the move can be stopped from there; the open door has nothing to press.
+      expect(items[0].querySelector('.activity-control')).not.toBeNull();
+      expect(items[1].querySelector('.activity-control')).toBeNull();
+      (items[0].querySelector('.activity-control') as HTMLButtonElement).click();
+      await settle();
+      expect(calls).toEqual([['cover', 'stop_cover', { entity_id: 'cover.living_blinds' }]]);
+    });
+
+    test('and in the room it happens in', async () => {
+      const { root } = await setup([blinds('opening', { current_position: 10 }), garage('open'), hatch()]);
+      expect([...root.querySelectorAll('.room-detail')].map(d => d.textContent)).toEqual(['Blinds opening', 'Garage door open']);
+    });
+
+    test('nothing changes in the DOM when an update says nothing new', async () => {
+      const { card, hass, root } = await setup([blinds(), garage('open'), hatch()]);
+      expect(domChanges(root, () => { card.hass = again(hass); })).toBe(0);
+    });
+
+    test('a cover that makes no sense is reported when the dashboard loads', () => {
+      const card = mount<any>(FlatwhiteHomeCard);
+      expect(() => card.setConfig({ discover: false, covers: [{ entity: 'light.hall' }] })).toThrow('covers[0].entity must be a cover entity');
+    });
+  });
+});

@@ -54,10 +54,11 @@ Flatwhite is the opposite trade:
 ## What's in it
 
 **Around the house**
-- **Happening now**: live capsules that only appear when something is going on: lights on, music playing, a wash running, the car charging, a print running, a door left open.
+- **Happening now**: live capsules that only appear when something is going on: lights on, music playing, a wash running, the car charging, a print running, a door left open, a blind on the move or a garage door left open.
 - **Weather**: now, the next hours, and the week as temperature-range bars on one shared scale.
 - **Rooms**: every room with what's happening there. Tap to open it, or switch all its lights at once.
 - **Lights**: a glass tile per light that glows when it's on, with a capsule brightness slider and an optional door sensor (for wardrobes and cupboards).
+- **Covers**: blinds, shutters, curtains, awnings, garage doors and gates, a glass tile each with Open, Stop and Close and a slider for how far (and for the tilt of slats), wherever the cover offers them. A garage door, gate or door asks for a second tap to open, like unlocking a car. See [Covers](#covers).
 - **Listening**: speaker picker with product photos, artwork, transport and volume.
 - **TV**: power, volume, favourite apps and sources, with a daily illustration on its screen.
 - **Coffee**: La Marzocco Linea Micra / Mini / Mini R: power, temperature, steam and boilers.
@@ -168,6 +169,7 @@ With no options at all, Flatwhite reads your Home Assistant setup:
 | Lights | Every light that has an area, named without the room ("Living room Sofa lamp" becomes "Sofa lamp"). Hidden lights and light groups are skipped. |
 | Listening and TV | Media players that have an area. One that reports itself as a TV gets the TV card. |
 | Climate | Air conditioners and heat pumps (`climate.*`) that have an area. Devices with a target range get separate heating and cooling setpoints. Each room's temperature comes from a temperature sensor in that area, else from the air conditioner there. |
+| Covers | Blinds, shutters, curtains, awnings, garage doors and gates (`cover.*`) that have an area, named without the room. Hidden covers, cover groups (their members are already there) and a car's own covers (frunk, trunk, charge port: they belong to the car card) are skipped. |
 | Weather | Your forecast (`weather.forecast_home`, or the first weather entity). |
 | Coffee | The La Marzocco integration's main switch. |
 | Car | Tesla Fleet, Teslemetry or Tessie (any `sensor.…_battery_range`), Stellantis Vehicles (matched by translation key, so any language), or [BMW CarData](#bmw-cardata) (it tells Flatwhite which of its entities is which). Any other make: [map its entities](#your-own-car). |
@@ -197,7 +199,7 @@ If you're a Home Assistant admin, the pencil in the left rail opens **Customise*
 - **Card sizes:** every card has **Width** and **Height** at its foot, each a minus and a plus around its value. Width steps through the page's 12 columns: a quarter, a third, a half, two thirds, three quarters and the whole row. Height steps by about 40 px from how tall the card is now. **Auto** is what the page gives it; a card can't be made shorter than its content, and one with a height of its own no longer stretches to the height of its row. **Reset** gives the card back to the page. Everything else on the page moves to make room.
 - **Layout:** the **Layout** button opens a board of the page's 12 columns with every card a block, and you put each card exactly where you want it, for example Listening and the car right under the weather card ([Free layout](#free-layout)).
 - **Appliances:** pick which room page shows the coffee machine, TV, dishwasher, car, vacuum, printer, network or energy card, or choose **Overview only**.
-- **Lights and speakers:** leave one out with the eye on its tile or in the speaker picker.
+- **Lights, covers and speakers:** leave one out with the eye on its tile or in the speaker picker.
 
 Hidden things stay on the page while you customise, faded, so you can bring them back. Press **Done** to save or **Cancel** to drop your changes.
 
@@ -259,6 +261,9 @@ lights:
   - { entity: light.wardrobe, name: Wardrobe, room: hallway, door: binary_sensor.wardrobe_door }   # optional door sensor on the tile
 climate:                        # air conditioners: power, Heat / Cool / Auto and the target
   - { entity: climate.bedroom_ac, name: AC, room: bedroom }
+covers:                         # blinds, shutters, curtains, garage doors, gates: Open / Stop / Close and a slider, see "Covers"
+  - { entity: cover.living_room_blinds, name: Blinds, room: living_room }   # only the entity is needed
+  - { entity: cover.garage_door, room: garage, icon: mdi:garage }
 temperatures:                   # a thermometer per room, shown in Rooms and on the room page
   bedroom: sensor.bedroom_temperature
 lights_grouping: room           # overview Lights card: a heading and an all on / off button per room
@@ -521,7 +526,30 @@ network:
 | `camera` | `privacy`, `up`, `down`, `left`, `right`, `preset`, `person`, `pet`, `motion`: the controls a Tapo camera has, for any camera that has them. |
 | `network` | `rtt`, `loss` (Ping), `download`, `upload`, `speed_ping` (Speedtest), `dns_switch`, `dns_pause`, `dns_total`, `dns_blocked` (TechnitiumDNS). Each Tailscale device takes `last_seen`, `expires`, `key_expiry_disabled` and `update`. |
 
-Weather, TV, lights, speakers, climate and electricity already take any entity you give them.
+Weather, TV, lights, speakers, climate, covers and electricity already take any entity you give them.
+
+### Covers
+
+Every `cover.*` entity that has an area gets a tile, in a **Covers** card on the overview and in its room's page. A tile shows how open the cover is and what it is doing ("60% open", "Closing to 20%", "Closed"), and only offers what the cover can do, from the features it reports:
+
+- **Open, Stop and Close** buttons. Open is dimmed on a cover that is fully open, Close on one that is fully closed, and Stop is there when the cover has one.
+- A **slider for how far**, when the cover can be set to a position. Drag it and the tile says where it would go; the cover is told when you let go, not all along the way, so the motor isn't asked to change its mind a dozen times. The slider stays where you put it while the cover is on its way.
+- A **tilt slider** for slats, when the cover can be tilted to a position.
+
+Tap the name for Home Assistant's own dialog. The tile's icon follows the kind of cover (`device_class`) and whether it is open: blinds, curtains, shutters, shades, awnings, garage doors, gates, doors, windows and dampers each have their own. A cover on the move shows under **Happening now** with a Stop button, and so does a garage door, gate or door that has been left open (it also shows on its room's line in the Rooms card).
+
+A **garage door, gate or door asks for a second tap to open**, like unlocking a car: the first tap turns Open into a check mark and says "Tap again to open" for four seconds. Closing needs one tap, and blinds, shutters and curtains need one for everything.
+
+Like the lights, the covers are found from your areas. To choose them yourself (or to name them, give them a room or an icon), list them; the list replaces what was found, and only `entity` is needed:
+
+```yaml
+covers:
+  - { entity: cover.living_room_blinds, name: Blinds, room: living_room }
+  - { entity: cover.garage_door, name: Garage door, room: garage, icon: mdi:garage }
+  - { entity: cover.attic_hatch }      # named as Home Assistant names it; on the overview only, with no room page
+```
+
+`room` is the id of one of your rooms, the area's id when they come from Home Assistant. A cover that makes no sense (an entity that isn't a `cover.*`, a misspelt key) is reported when the dashboard loads, with where it is. Covers are a card like the others in [Customise](#customise-without-yaml): hide it, move it, give it a width, height or place (`covers` in `customise.overview`), or leave a single cover out with the eye on its tile.
 
 ### Reduced effects
 

@@ -1,6 +1,7 @@
 import { CAR_KEYS, hasCar, type CarKey, type TeslaConfig } from './tesla';
 import { mergeEntities, readEntities, type EntityMap } from './entities';
-import type { CarMake } from './car-state';
+import type { CarMake, Drivetrain } from './car-state';
+import { readDrivetrain } from './car-state';
 import type { Hass } from './types';
 
 /**
@@ -16,6 +17,8 @@ export interface CarSelection {
   name?: string;
   /** A picture of the car: a URL, or the name of a file in the photos folder. */
   photo?: string;
+  /** `ev`, `phev` or `ice`. Without it, it follows from what is mapped: a battery and a tank is a `phev`. */
+  drivetrain?: Drivetrain;
   entities?: EntityMap<CarKey>;
   charger?: string;
   chargers?: Record<string, string>;
@@ -34,12 +37,14 @@ function readCar(value: unknown, path: string): CarSelection {
   const entities = readEntities(v.entities, CAR_KEYS, `${path}.entities`);
   const car: CarSelection = { entities };
   for (const key of TEXT) if (v[key] != null) car[key] = (v[key] as string).trim();
+  const drivetrain = readDrivetrain(v.drivetrain, `${path}.drivetrain`);
+  if (drivetrain) car.drivetrain = drivetrain;
   if (v.chargers != null) {
     if (!v.chargers || typeof v.chargers !== 'object' || Object.values(v.chargers).some(id => typeof id !== 'string')) throw new Error(`${path}.chargers must map car device IDs to power sensors`);
     car.chargers = { ...(v.chargers as Record<string, string>) };
   }
   if (!car.device && !car.prefix && !entities) throw new Error(`${path}.device must be a Home Assistant device ID, or describe the car with ${path}.entities`);
-  if (!car.device && !car.prefix && !hasCar({ make: 'generic', entities })) throw new Error(`${path}.entities needs at least level or range: that is what makes it a car`);
+  if (!car.device && !car.prefix && !hasCar({ make: 'generic', entities })) throw new Error(`${path}.entities needs at least level or range (or fuel_level / fuel_range for a car with a tank): that is what makes it a car`);
   return car;
 }
 
@@ -61,6 +66,7 @@ function describe(item: CarSelection, found?: TeslaConfig): TeslaConfig {
   const car: TeslaConfig = found ? { ...found } : { device: item.device, make: makeOf(item), prefix: item.prefix };
   if (item.name !== undefined) car.name = item.name;
   if (item.photo) car.photo = item.photo;
+  if (item.drivetrain) car.drivetrain = item.drivetrain;
   if (item.charger) car.charger = item.charger;
   const entities = mergeEntities(found?.entities, item.entities);
   if (entities) car.entities = entities;

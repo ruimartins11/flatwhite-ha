@@ -64,7 +64,7 @@ Flatwhite is the opposite trade:
 
 **Appliances**
 - **Dishwasher** (Home Connect): progress ring, finish time, programs, options and salt / rinse aid refill warnings when the corresponding Home Connect event sensors are available.
-- **Car**: any make. Tesla (Tesla Fleet): battery arc, range, lock, climate, sentry, frunk; while the car sleeps it shows the last known values instead of "unknown". Peugeot, Citroën, Opel, DS, Fiat (Stellantis Vehicles): battery, range, charging, lock / unlock, climate, start / stop charging and the 80 % limit, with the photo of your car. BMW (BMW CarData): battery, range, charging, cable, doors and where the car is, found on its own. Any other car: [say which entity is which](#your-own-car) and the card shows its battery, range, charging and lock, and its buttons do what its entities can do (toggle a switch, lock a lock, press a button).
+- **Car**: any make. Tesla (Tesla Fleet): battery arc, range, lock, climate, sentry, frunk; while the car sleeps it shows the last known values instead of "unknown". Peugeot, Citroën, Opel, DS, Fiat (Stellantis Vehicles): battery, range, charging, lock / unlock, climate, start / stop charging and the 80 % limit, with the photo of your car. BMW (BMW CarData): battery, range, charging, cable, doors and where the car is, found on its own. Any other car: [say which entity is which](#your-own-car) and the card shows its battery, range, charging and lock, and its buttons do what its entities can do (toggle a switch, lock a lock, press a button). Plug-in hybrids show their electric and fuel ranges and the total, and combustion cars their tank ([drivetrain](#plug-in-hybrids-and-combustion-cars)).
 - **Robot vacuum**: live map where you **tap rooms to clean just those** (or pick them from a list when the map doesn't say where they are), plus suction, water and route. Dreame / Mova and Roborock are found on their own; any other vacuum works once the card is [pointed at its map, rooms and entities](#robot-vacuum).
 - **Camera**: a calm live view of any camera, streaming only while it's on screen. Tapo cameras (Tapo: Cameras Control) also get privacy mode, a round pad for pan / tilt, saved positions and People / Pets / Both / Off detection; a person or motion shows under "Happening now".
 - **3D printer** (Bambu Lab): live camera while printing, progress and layers, temperatures and AMS filament colours.
@@ -324,6 +324,7 @@ Only `level` or `range` is required. **What an entity is decides what a tap does
 | Key | Entity | The card |
 | --- | --- | --- |
 | `level`, `range` | sensors | Battery gauge and range |
+| `fuel_range`, `fuel_level` | sensors | The tank: its range (a hybrid adds it to the battery's `range`) and its level in % (a combustion car's gauge). See [Plug-in hybrids and combustion cars](#plug-in-hybrids-and-combustion-cars) |
 | `limit` | number or sensor, in % | Charge limit tick on the gauge |
 | `charging` | binary sensor or sensor | Charging, plugged in, charged … |
 | `plugged` | binary sensor or sensor | Whether the cable is in |
@@ -355,9 +356,28 @@ To correct a car that was found, put `entities` next to its `device`: `car: { de
 
 A car you describe is shown on the room page of the area its battery entity is in, unless that area is in `exclude`.
 
+#### Plug-in hybrids and combustion cars
+
+`drivetrain` says what drives the car: `ev` (the default), `phev` or `ice`. Leave it out and it follows from what you map: a battery (`level` / `range`) and a tank (`fuel_range` / `fuel_level`) make a plug-in hybrid, a tank alone a combustion car.
+
+- **`phev`**: the range shown is the **total range**, the battery's `range` plus the tank's `fuel_range`, with the two parts under it ("41 km electric", "571 km fuel (62%)", the tank's level in brackets). The arc, the charging line and the buttons stay the battery's. If only one of the ranges reports, that one is shown on its own, and ranges in different units (km and miles) are not added together.
+- **`ice`**: the arc is the tank (`fuel_level`) and the range is `fuel_range`; there is no charging line. A car described the old way, with `level` and `range`, still reads as one when you say `drivetrain: ice`.
+- **`ev`**: say it to leave a mapped tank out of the card.
+
+```yaml
+car:
+  name: BMW 320e
+  drivetrain: phev                           # optional here: a battery and a tank already make it one
+  entities:
+    level: sensor.my_car_battery             # %
+    range: sensor.my_car_electric_range      # the battery's range
+    fuel_range: sensor.my_car_fuel_range     # the tank's range
+    fuel_level: sensor.my_car_tank_level     # %
+```
+
 ### BMW CarData
 
-With the [BMW CarData](https://github.com/kvanbiesen/bmw-cardata-ha) integration the car appears on its own: Flatwhite asks the integration which of its entities is which (the same list its own card uses), so nothing needs to be written. The card shows the battery, range, charging (with the target charge and power), the cable, the doors, whether the car is moving, where it is and the picture BMW has of your car. BMW's CarData is read-only, so there are no buttons.
+With the [BMW CarData](https://github.com/kvanbiesen/bmw-cardata-ha) integration the car appears on its own: Flatwhite asks the integration which of its entities is which (the same list its own card uses), so nothing needs to be written. The card shows the battery, range, charging (with the target charge and power), the cable, the doors, whether the car is moving, where it is and the picture BMW has of your car. A car that also has a fuel range is a [plug-in hybrid](#plug-in-hybrids-and-combustion-cars): the card shows both ranges and their total. BMW's CarData is read-only, so there are no buttons.
 
 If it doesn't appear (an older version of the integration without that list, or a car that hasn't reported its battery yet), map the entities yourself. The entity names start with your car's name and follow BMW's own titles; in **Developer tools → States**, search for `Battery HV State Of Charge` to see yours:
 
@@ -376,7 +396,7 @@ car:
     image: image.ix1_vehicle_image
 ```
 
-`doors` (rather than `lock`) because the doors are a reading, not something to press. The range is the electric one, to go with the battery arc: a plug-in hybrid's `Range Total range (last sent)` adds the fuel, and a car that only sends that total shows it instead. A car with a Neue Klasse battery sends its level as `Battery EV State Of Charge` instead.
+`doors` (rather than `lock`) because the doors are a reading, not something to press. For a plug-in hybrid, add the tank: `fuel_range: sensor.ix1_range_fuel_tank` (`Range Fuel tank`) and `fuel_level: sensor.ix1_range_tank_level` (`Range Tank level (%)`), and the range shown becomes the total of the electric range and the fuel range. A car with a Neue Klasse battery sends its level as `Battery EV State Of Charge` instead.
 
 ### Robot vacuum
 

@@ -140,25 +140,45 @@ describe('BMW CarData', () => {
     const mine = home({ car: { photo: '/local/ix1.webp', entities: { level: 'sensor.ix1_battery_hv_state_of_charge', image: 'image.ix1_vehicle_image' } } }, own.hass);
     expect(((car(mine).shadowRoot as ShadowRoot).querySelector('.car img') as HTMLImageElement).dataset.photo).toBe('/local/ix1.webp');
   });
-  test('a plug-in hybrid (a 320e) shows its electric range beside the battery, not the total with the fuel', async () => {
+  test('a plug-in hybrid (a 320e) is found as one: the battery is the arc, the range is both ranges together, with the parts under it', async () => {
     const { hass } = bmw();
-    for (const [id, state] of [['sensor.ix1_range_ev_remaining_range', '41'], ['sensor.ix1_range_fuel_tank', '571']]) {
-      hass.states[id] = ent(id, state, { unit_of_measurement: 'km' });
+    for (const [id, state, unit] of [['sensor.ix1_range_ev_remaining_range', '41', 'km'], ['sensor.ix1_range_fuel_tank', '571', 'km'], ['sensor.ix1_range_tank_level', '62', '%']]) {
+      hass.states[id] = ent(id, state, { unit_of_measurement: unit });
       hass.entities[id] = { entity_id: id, platform: 'cardata', device_id: 'bmw1' };
     }
     hass.states['sensor.ix1_range_total_range_last_sent'] = ent('sensor.ix1_range_total_range_last_sent', '612', { unit_of_measurement: 'km' });
-    hass.callWS = async () => ({
-      vehicles: [{
-        vin: 'WBY1Z81060V123456', device_id: 'bmw1', name: '320e', entities: {
-          soc: 'sensor.ix1_battery_hv_state_of_charge', range_total: 'sensor.ix1_range_total_range_last_sent', range_electric: 'sensor.ix1_range_ev_remaining_range',
-          range_fuel: 'sensor.ix1_range_fuel_tank', charging_state: 'sensor.ix1_charging_ev_charging_state', connector_state: 'sensor.ix1_charging_ev_connector_state',
-        },
-      }],
-    });
+    const listed = {
+      soc: 'sensor.ix1_battery_hv_state_of_charge', range_total: 'sensor.ix1_range_total_range_last_sent', range_electric: 'sensor.ix1_range_ev_remaining_range',
+      range_fuel: 'sensor.ix1_range_fuel_tank', fuel_level: 'sensor.ix1_range_tank_level', charging_state: 'sensor.ix1_charging_ev_charging_state', connector_state: 'sensor.ix1_charging_ev_connector_state',
+    };
+    hass.callWS = async () => ({ vehicles: [{ vin: 'WBY1Z81060V123456', device_id: 'bmw1', name: '320e', entities: listed }] });
     const card = home({}, hass);
     await settle();
     const root = car(card).shadowRoot as ShadowRoot;
-    expect([text(root, 'h2'), text(root, '.level'), text(root, '.range')]).toEqual(['iX1', '64', '41 km']);
+    expect([text(root, 'h2'), text(root, '.level'), text(root, '.r-label'), text(root, '.range')]).toEqual(['iX1', '64', 'Total range', '612 km']);
+    expect([...root.querySelectorAll('.part-text')].map(p => p.textContent)).toEqual(['41 km electric', '571 km fuel (62%)']);
+    expect((root.querySelector('.split') as HTMLElement).hidden).toBe(false);
+    // Saying it is an electric car after all drops the tank from the card.
+    const corrected = home({ car: { device: 'bmw1', drivetrain: 'ev' } }, hass);
+    await settle();
+    const ev = car(corrected).shadowRoot as ShadowRoot;
+    expect([text(ev, '.r-label'), text(ev, '.range')]).toEqual(['Range', '41 km']);
+    expect((ev.querySelector('.split') as HTMLElement).hidden).toBe(true);
+  });
+  test('a car with a tank and no battery is a combustion car: the arc is the fuel', async () => {
+    const { hass } = bmw();
+    for (const [id, state, unit] of [['sensor.ix1_range_fuel_tank', '380', 'km'], ['sensor.ix1_range_tank_level', '45', '%']]) {
+      hass.states[id] = ent(id, state, { unit_of_measurement: unit });
+      hass.entities[id] = { entity_id: id, platform: 'cardata', device_id: 'bmw1' };
+    }
+    hass.callWS = async () => ({ vehicles: [{ vin: 'WBY1Z81060V123456', device_id: 'bmw1', name: '120i', entities: {
+      range_total: 'sensor.ix1_range_total_range_last_sent', range_fuel: 'sensor.ix1_range_fuel_tank', fuel_level: 'sensor.ix1_range_tank_level', doors_lock: 'sensor.ix1_doors_lock',
+    } }] });
+    const card = home({}, hass);
+    await settle();
+    const root = car(card).shadowRoot as ShadowRoot;
+    expect([text(root, '.level'), text(root, '.range'), text(root, '.charge')]).toEqual(['45', '380 km', '']);
+    expect(root.querySelector('.gauge')!.getAttribute('aria-label')).toBe('Fuel');
   });
   test('entity ids that start with the car\'s name are fine when that name starts with a digit', () => {
     const card = document.createElement('flatwhite-home-card') as any;

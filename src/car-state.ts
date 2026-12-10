@@ -9,6 +9,17 @@ export type ChargeState = 'charging' | 'complete' | 'stopped' | 'disconnected' |
 /** `tesla` and `stellantis` name the two integrations Flatwhite finds on its own; `generic` is any car described by its entities. */
 export type CarMake = 'tesla' | 'stellantis' | 'generic';
 
+/** What drives the car: `ev` has a battery, `phev` a battery and a tank, `ice` a tank only. */
+export type Drivetrain = 'ev' | 'phev' | 'ice';
+const DRIVETRAINS: readonly string[] = ['ev', 'phev', 'ice'];
+/** A `drivetrain` setting, in any case ("PHEV"). Throws with its path when it isn't one of the three; empty is no setting. */
+export function readDrivetrain(value: unknown, path: string): Drivetrain | undefined {
+  if (value == null) return undefined;
+  const drivetrain = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!DRIVETRAINS.includes(drivetrain)) throw new Error(`${path} must be ev, phev or ice`);
+  return drivetrain as Drivetrain;
+}
+
 /** "Fully charged", "fully_charged" and "fullyCharged" read the same. */
 export const words = (state?: string) => (state ?? '').toLowerCase().replace(/[\s_-]+/g, '');
 export const known = (state?: string) => !!state && state !== 'unknown' && state !== 'unavailable';

@@ -6,7 +6,7 @@ afterAll(() => GlobalRegistrator.unregister());
 afterEach(() => document.body.replaceChildren());
 
 const { FlatwhiteHomeCard } = await import('../src/home');
-const { FlatwhiteTeslaCard, carGlance, carIds, chargeState } = await import('../src/tesla');
+const { FlatwhiteTeslaCard, carGlance, carIds, chargeState, drivetrainOf } = await import('../src/tesla');
 const { readCars, resolveCars } = await import('../src/car-config');
 const { discover } = await import('../src/discover');
 // Only what these tests build: the home card creates the car card with `new`, so both must be defined.
@@ -49,6 +49,80 @@ const mount = (config: any, hass: any) => {
 const text = (root: ShadowRoot, sel: string) => root.querySelector(sel)?.textContent;
 const labels = (root: ShadowRoot) => [...root.querySelectorAll('.action .label')].map(n => n.textContent);
 const buttons = (root: ShadowRoot) => [...root.querySelectorAll<HTMLButtonElement>('.action')];
+
+describe('What drives the car: electric, plug-in hybrid or combustion', () => {
+  /** The car of the other tests (battery 71 %, 310 mi), with a tank: 420 mi of fuel, 55 % full. */
+  const withTank = (over: Record<string, string> = {}) => {
+    const { hass, calls } = otherCar(over);
+    hass.states['sensor.ix1_fuel_range'] = ent('sensor.ix1_fuel_range', over['sensor.ix1_fuel_range'] ?? '420', { unit_of_measurement: 'mi' });
+    hass.states['sensor.ix1_fuel_level'] = ent('sensor.ix1_fuel_level', '55', { unit_of_measurement: '%' });
+    return { hass, calls };
+  };
+  const TANK = { fuel_range: 'sensor.ix1_fuel_range', fuel_level: 'sensor.ix1_fuel_level' };
+  const parts = (root: ShadowRoot) => [...root.querySelectorAll('.part-text')].map(p => p.textContent);
+
+  test('it follows from what is mapped, and the YAML can say it', () => {
+    expect(drivetrainOf({ make: 'generic', entities: MAP })).toBe('ev');
+    expect(drivetrainOf({ make: 'generic', entities: { ...MAP, ...TANK } })).toBe('phev');
+    expect(drivetrainOf({ make: 'generic', entities: { fuel_range: TANK.fuel_range } })).toBe('ice');
+    expect(drivetrainOf({ prefix: 'my_model_3' })).toBe('ev');
+    expect(drivetrainOf({ make: 'generic', drivetrain: 'ev', entities: { ...MAP, ...TANK } })).toBe('ev');
+    expect(drivetrainOf({ make: 'generic', drivetrain: 'phev', entities: MAP })).toBe('phev');
+  });
+  test('a plug-in hybrid: the range is the battery\'s and the tank\'s together, with the parts under it', () => {
+    const { hass } = withTank();
+    const { root } = mount({ make: 'generic', entities: { ...MAP, ...TANK } }, hass);
+    expect([text(root, '.level'), text(root, '.r-label'), text(root, '.range')]).toEqual(['71', 'Total range', '730 mi']);
+    expect(parts(root)).toEqual(['310 mi electric', '420 mi fuel (55%)']);
+    expect((root.querySelector('.split') as HTMLElement).hidden).toBe(false);
+    // The battery is still what the arc and the charging line are about.
+    expect(text(root, '.charge')).toBe('Plugged in, not charging · limit 80%');
+    expect(root.querySelector('.gauge')!.getAttribute('aria-label')).toBe('Battery');
+  });
+  test('a hybrid whose tank does not report shows the range it has, and no split', () => {
+    const { hass } = withTank({ 'sensor.ix1_fuel_range': 'unknown' });
+    const { root } = mount({ make: 'generic', entities: { ...MAP, ...TANK } }, hass);
+    expect([text(root, '.r-label'), text(root, '.range')]).toEqual(['Range', '310 mi']);
+    expect((root.querySelector('.split') as HTMLElement).hidden).toBe(true);
+  });
+  test('ranges in different units are not added together', () => {
+    const { hass } = withTank();
+    hass.states['sensor.ix1_fuel_range'] = ent('sensor.ix1_fuel_range', '600', { unit_of_measurement: 'km' });
+    const { root } = mount({ make: 'generic', entities: { ...MAP, ...TANK } }, hass);
+    expect([text(root, '.r-label'), text(root, '.range')]).toEqual(['Range', '310 mi']);
+    expect((root.querySelector('.split') as HTMLElement).hidden).toBe(true);
+  });
+  test('drivetrain: ev keeps a mapped tank out of the card', () => {
+    const { hass } = withTank();
+    const { root } = mount({ make: 'generic', drivetrain: 'ev', entities: { ...MAP, ...TANK } }, hass);
+    expect([text(root, '.r-label'), text(root, '.range')]).toEqual(['Range', '310 mi']);
+    expect((root.querySelector('.split') as HTMLElement).hidden).toBe(true);
+  });
+  test('a combustion car: the arc is the tank, and nothing is about charging', () => {
+    const { hass } = withTank();
+    const config = { make: 'generic', entities: { ...TANK, doors: MAP.lock } };
+    const { root } = mount(config, hass);
+    expect([text(root, '.level'), text(root, '.r-label'), text(root, '.range'), text(root, '.charge')]).toEqual(['55', 'Range', '420 mi', '']);
+    expect(root.querySelector('.gauge')!.getAttribute('aria-label')).toBe('Fuel');
+    expect(root.querySelector('.gauge .g-icon ha-icon')!.getAttribute('icon')).toBe('mdi:gas-station');
+    expect(carGlance(hass, config as any)).toEqual({ charging: false, level: 55, name: 'Car' });
+    // A car described the old way, by level and range, still reads as one.
+    const old = mount({ make: 'generic', drivetrain: 'ice', entities: { level: 'sensor.ix1_fuel_level', range: 'sensor.ix1_fuel_range' } }, hass).root;
+    expect([text(old, '.level'), text(old, '.range')]).toEqual(['55', '420 mi']);
+  });
+  test('the YAML names the drivetrain in any case and says where a mistake is', () => {
+    expect(readCars({ car: { drivetrain: 'PHEV', entities: MAP } }).car!.drivetrain).toBe('phev');
+    expect(readCars({ car: { drivetrain: null, entities: MAP } }).car!.drivetrain).toBeUndefined();
+    expect(() => readCars({ car: { drivetrain: 'diesel', entities: MAP } })).toThrow('car.drivetrain must be ev, phev or ice');
+    expect(() => readCars({ cars: [{ entities: MAP }, { drivetrain: 3, entities: MAP }] })).toThrow('cars[1].drivetrain must be ev, phev or ice');
+    expect(() => readCars({ car: { entities: { lock: 'lock.x' } } })).toThrow('car.entities needs at least level or range (or fuel_level / fuel_range for a car with a tank)');
+    expect(readCars({ car: { entities: TANK } }).car!.entities).toEqual(TANK);
+    const home = document.createElement('flatwhite-home-card') as any;
+    expect(() => home.setConfig({ tesla: { prefix: 'p', drivetrain: 'steam' } })).toThrow('tesla.drivetrain must be ev, phev or ice');
+    const card = document.createElement('flatwhite-tesla-card') as any;
+    expect(() => card.setConfig({ make: 'generic', drivetrain: 'steam', entities: MAP })).toThrow('drivetrain must be ev, phev or ice');
+  });
+});
 
 describe('Charging words of any make', () => {
   const st = (m: Record<string, string>) => (k: string) => m[k];

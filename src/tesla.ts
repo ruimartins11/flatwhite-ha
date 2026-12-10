@@ -2,7 +2,7 @@ import { el, icon, connected, emitError, setChildren, setText, type Hass, type E
 import {wallboxReading,type ChargerContext} from './car-charger';
 import {powerLabel} from './energy-sources';
 import {domainOf,readEntities,resolveEntities,type EntityMap} from './entities';
-import {chargeState,flipService,isOn,known,lockedBy,lockService,openService,triggerService,type CarMake,type ChargeState,type Service} from './car-state';
+import {chargeState,flipService,isOn,known,lockedBy,lockService,openService,readDrivetrain,triggerService,type CarMake,type ChargeState,type Drivetrain,type Service} from './car-state';
 import css from './tesla.css' with { type: 'text' };
 import glass from './glass.css' with { type: 'text' };
 import { photo as photoUrl, bindPhoto } from './photos';
@@ -21,13 +21,13 @@ import { photo as photoUrl, bindPhoto } from './photos';
  * and which service a tap calls (a `lock` locks, a `switch` toggles, a `button` is pressed), not the make.
  */
 export const CAR_KEYS = [
-  'level', 'range', 'limit', 'limit_on', 'charging', 'plugged', 'power', 'full',
+  'level', 'range', 'fuel_level', 'fuel_range', 'limit', 'limit_on', 'charging', 'plugged', 'power', 'full',
   'status', 'moving', 'engine', 'lock', 'doors', 'sentry', 'location', 'image', 'climate', 'precond',
   'port', 'frunk', 'trunk', 'flash', 'horn', 'wake', 'charge', 'cabin', 'outside',
   'lock_btn', 'unlock_btn', 'precond_start', 'precond_stop', 'charge_start', 'charge_stop', 'limit_on_btn', 'limit_off_btn',
 ] as const;
 export type CarKey = typeof CAR_KEYS[number];
-export type { CarMake, ChargeState };
+export type { CarMake, ChargeState, Drivetrain };
 export { chargeState };
 
 export interface TeslaConfig {
@@ -43,6 +43,11 @@ export interface TeslaConfig {
   prefix?: string;
   name?: string;
   make?: CarMake;
+  /**
+   * What drives the car: `ev`, `phev` (battery and tank: the card shows both ranges and their total) or `ice` (tank only: the arc is the fuel).
+   * Without it, it follows from what is mapped: a battery and a tank is a `phev`, only a tank an `ice`, anything else an `ev`.
+   */
+  drivetrain?: Drivetrain;
   /** A picture of the car: a URL, or the name of a file in the photos folder. Wins over the car's own picture. */
   photo?: string;
   /** Entity ids by key; for Stellantis and generic cars this is the whole mapping, for Tesla it overrides the prefix. */
@@ -79,8 +84,19 @@ export function carIds(config?: TeslaConfig): EntityMap<CarKey> {
   if (!config) return {};
   return carMake(config) === 'tesla' ? resolveEntities(TESLA, config.prefix, config.entities) : { ...config.entities };
 }
-/** Whether there is a car to show. */
-export function hasCar(config?: TeslaConfig) { const ids = carIds(config); return !!(ids.level || ids.range); }
+/** Whether there is a car to show: something to read from its battery or its tank. */
+export function hasCar(config?: TeslaConfig) { const ids = carIds(config); return !!(ids.level || ids.range || ids.fuel_level || ids.fuel_range); }
+
+/**
+ * What drives the car. The YAML can say so (`drivetrain`); otherwise it follows from what is mapped:
+ * a battery and a tank is a plug-in hybrid, only a tank a combustion car, anything else an electric car.
+ */
+export function drivetrainOf(config?: TeslaConfig): Drivetrain {
+  if (config?.drivetrain) return config.drivetrain;
+  const ids = carIds(config);
+  const battery = !!(ids.level || ids.range), tank = !!(ids.fuel_level || ids.fuel_range);
+  return battery && tank ? 'phev' : tank ? 'ice' : 'ev';
+}
 
 /** Age of the latest telemetry HA received, not how long a value has stayed unchanged. */
 export function carDataAge(hass: Hass, config?: TeslaConfig, now = Date.now()): number | undefined {
@@ -102,11 +118,13 @@ function ageText(age: number) {
 /** What the overview needs: whether the car is charging and its battery level. */
 export function carGlance(hass: Hass, config?: TeslaConfig) {
   const ids = carIds(config), make = carMake(config);
+  const ice = drivetrainOf(config) === 'ice';
   const state = (key: CarKey) => { const id = ids[key]; return id ? hass.states[id]?.state : undefined; };
-  const level = Number.parseFloat(state('level') ?? '');
+  const level = Number.parseFloat(state(ice && ids.fuel_level ? 'fuel_level' : 'level') ?? '');
   const lvl = Number.isFinite(level) ? level : undefined;
   const limit = Number.parseFloat(state('limit') ?? '') || (state('limit_on') === 'on' ? STELLANTIS_LIMIT : undefined);
-  return { charging: (chargeState(make, state, lvl, limit) === 'charging' && !staleData(hass, config)) || !!wallboxReading(hass,config)?.active, level: lvl, name: config?.name || (make === 'tesla' ? 'Tesla' : 'Car') };
+  // A car with only a tank never charges.
+  return { charging: !ice && ((chargeState(make, state, lvl, limit) === 'charging' && !staleData(hass, config)) || !!wallboxReading(hass,config)?.active), level: lvl, name: config?.name || (make === 'tesla' ? 'Tesla' : 'Car') };
 }
 
 /** `watch`: an entity the car updates when the command lands; until it changes the button says it is sending. */
@@ -133,8 +151,8 @@ export class FlatwhiteTeslaCard extends HTMLElement {
   attributeChangedCallback() { this.applyAppearance(); }
 
   setConfig(config: TeslaConfig) {
-    const next = { ...config, entities: readEntities(config.entities, CAR_KEYS, 'entities') };
-    if (!hasCar(next)) throw new Error('Tell the car card where the car is: its entities (at least level or range), or for a Tesla its entity prefix, e.g. my_model_3.');
+    const next = { ...config, entities: readEntities(config.entities, CAR_KEYS, 'entities'), drivetrain: readDrivetrain(config.drivetrain, 'drivetrain') };
+    if (!hasCar(next)) throw new Error('Tell the car card where the car is: its entities (at least level or range, or fuel_level / fuel_range for a car with a tank), or for a Tesla its entity prefix, e.g. my_model_3.');
     this.config = next;
     const fleet = !!config.vehicles?.length && config.vehicles.length > 1;
     if (!fleet && this.fleet) { this.root.replaceChildren();this.fleet=undefined;this.vehicleCards.clear();this.vehicleTabs.clear();this.nodes={};this.actionButtons={}; }
@@ -227,7 +245,7 @@ export class FlatwhiteTeslaCard extends HTMLElement {
   private async loadHistory() {
     if (this.historyAsked || !this.data?.callWS) return;
     this.historyAsked = true;
-    const ids = (['level', 'range', 'limit', 'limit_on', 'lock', 'doors', 'charging', 'plugged', 'sentry', 'location'] as CarKey[])
+    const ids = (['level', 'range', 'fuel_level', 'fuel_range', 'limit', 'limit_on', 'lock', 'doors', 'charging', 'plugged', 'sentry', 'location'] as CarKey[])
       .map((key) => this.ids[key]).filter((id): id is string => !!id);
     try {
       const res = await this.data.callWS({
@@ -311,14 +329,24 @@ export class FlatwhiteTeslaCard extends HTMLElement {
     this.nodes.fill = gauge.querySelector('.g-fill') as unknown as HTMLElement;
     this.nodes.limit = gauge.querySelector('.g-limit') as unknown as HTMLElement;
     const readout = el('div', 'readout');
+    this.nodes.rLabel = el('span', 'r-label', 'Range');
     this.nodes.range = el('span', 'range');
+    // A hybrid's range is the battery's and the tank's together: this line says how much of each.
+    this.nodes.split = el('p', 'split');
+    this.nodes.split.hidden = true;
+    for (const [key, glyph] of [['splitElectric', 'mdi:ev-station'], ['splitFuel', 'mdi:gas-station']] as const) {
+      const part = el('span', 'part');
+      part.append(icon(glyph), el('span', 'part-text'));
+      this.nodes[key] = part;
+      this.nodes.split.append(part);
+    }
     this.nodes.charge = el('p', 'charge');
     this.nodes.wallbox = el('p', 'wallbox');this.nodes.wallbox.hidden=true;
     const facts = el('div', 'facts');
     this.nodes.cabin = el('span', 'fact');
     this.nodes.outside = el('span', 'fact');
     facts.append(this.nodes.cabin, this.nodes.outside);
-    readout.append(el('span', 'r-label', 'Range'), this.nodes.range, this.nodes.charge, this.nodes.wallbox, facts);
+    readout.append(this.nodes.rLabel, this.nodes.range, this.nodes.split, this.nodes.charge, this.nodes.wallbox, facts);
     battery.append(gauge, readout);
 
     const actions = el('div', 'actions');
@@ -510,17 +538,25 @@ export class FlatwhiteTeslaCard extends HTMLElement {
     if (!this.nodes.card || !this.data) return;
     const n = this.nodes;
     const make = this.make;
-    if (!known(this.data.states[this.eid('level')]?.state)) void this.loadHistory();
+    const drivetrain = drivetrainOf(this.config);
+    const ice = drivetrain === 'ice', hybrid = drivetrain === 'phev';
+    // The arc and the range are the battery's. A car with only a tank has the tank's instead (and may still say it with level and range).
+    const levelKey: CarKey = ice && this.eid('fuel_level') ? 'fuel_level' : 'level';
+    const rangeKey: CarKey = ice && this.eid('fuel_range') ? 'fuel_range' : 'range';
+    if (!known(this.data.states[this.eid(levelKey)]?.state)) void this.loadHistory();
     this.staleSince = Infinity;
-    const level = this.num('level');
-    const limit = this.num('limit') ?? (this.e('limit_on')?.state === 'on' ? STELLANTIS_LIMIT : undefined);
-    const rangeEntity = this.e('range');
-    const range = this.num('range');
+    const level = this.num(levelKey);
+    const limit = ice ? undefined : this.num('limit') ?? (this.e('limit_on')?.state === 'on' ? STELLANTIS_LIMIT : undefined);
+    const rangeEntity = this.e(rangeKey);
+    const range = this.num(rangeKey);
     const unit = rangeEntity?.attributes.unit_of_measurement || 'km';
-    const charge = chargeState(make, (key) => this.e(key)?.state, level, limit);
+    const fuelEntity = hybrid ? this.e('fuel_range') : undefined;
+    const fuelRange = hybrid ? this.num('fuel_range') : undefined;
+    const fuelLevel = hybrid ? this.num('fuel_level') : undefined;
+    const charge: ChargeState = ice ? '' : chargeState(make, (key) => this.e(key)?.state, level, limit);
     const dataAge = carDataAge(this.data, this.config);
     const stale = (dataAge ?? 0) >= STALE_DATA_MS;
-    const wallbox=wallboxReading(this.data,this.config);
+    const wallbox = ice ? undefined : wallboxReading(this.data, this.config);
     const isCharging = charge === 'charging' && !stale || !!wallbox?.active;
     const hasStatus = !!this.eid('status');
     const statusState = this.e('status')?.state;
@@ -571,12 +607,25 @@ export class FlatwhiteTeslaCard extends HTMLElement {
 
     const pct = Math.max(0, Math.min(100, level ?? 0));
     setText(n.level, level !== undefined ? String(Math.round(level)) : '–');
-    setText(n.range, range !== undefined ? `${Math.round(range)} ${unit}` : '–');
+    // A hybrid's range is its battery's and its tank's together, with the parts under it. If only one part reports, that is the range.
+    const fuelUnit = fuelEntity?.attributes.unit_of_measurement || unit;
+    const total = range !== undefined && fuelRange !== undefined && fuelUnit === unit ? range + fuelRange : undefined;
+    const shown = total ?? range ?? fuelRange;
+    setText(n.rLabel, total !== undefined ? 'Total range' : 'Range');
+    setText(n.range, shown !== undefined ? `${Math.round(shown)} ${total === undefined && range === undefined ? fuelUnit : unit}` : '–');
+    n.split.hidden = total === undefined;
+    if (total !== undefined) {
+      setText(n.splitElectric.lastElementChild as HTMLElement, `${Math.round(range!)} ${unit} electric`);
+      setText(n.splitFuel.lastElementChild as HTMLElement, `${Math.round(fuelRange!)} ${fuelUnit} fuel${fuelLevel !== undefined ? ` (${Math.round(fuelLevel)}%)` : ''}`);
+    }
     n.fill.style.strokeDasharray = `${(pct / 100) * 270} 360`;
     n.bar.classList.toggle('low', level !== undefined && level <= 20);
     n.bar.classList.toggle('charging', isCharging);
-    const gauge = isCharging ? 'mdi:lightning-bolt' : level !== undefined && level <= 20 ? 'mdi:battery-alert-variant-outline' : 'mdi:battery-high';
+    n.bar.setAttribute('aria-label', ice ? 'Fuel' : 'Battery');
+    const gauge = ice ? 'mdi:gas-station' : isCharging ? 'mdi:lightning-bolt' : level !== undefined && level <= 20 ? 'mdi:battery-alert-variant-outline' : 'mdi:battery-high';
     setChildren(n.gaugeIcon, gauge, () => [icon(gauge)]);
+    const carGlyph = ice ? 'mdi:car-outline' : 'mdi:car-electric-outline';
+    setChildren(n.carFallback, carGlyph, () => [icon(carGlyph)]);
     (n.limit as unknown as SVGElement).style.display = limit === undefined ? 'none' : '';
     if (limit !== undefined) (n.limit as unknown as SVGElement).style.transform = `rotate(${-135 + (Math.max(0, Math.min(100, limit)) / 100) * 270}deg)`;
     n.bar.setAttribute('aria-valuenow', String(Math.round(level ?? 0)));

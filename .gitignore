@@ -1,5 +1,7 @@
 node_modules/
-dist/
+# HACS installs this bundle straight from main: a fork has no releases to take it from.
+dist/*
+!dist/flatwhite-home.js
 photos/
 .DS_Store
 *.local

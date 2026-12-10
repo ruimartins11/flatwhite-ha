@@ -79,7 +79,7 @@ export class FlatwhiteVacuumCard extends HTMLElement {
   get hass() { return this.data as Hass; }
   connectedCallback() { this.build(); this.update(); }
   getCardSize() { return 6; }
-  getGridOptions() { return { columns: 12, rows: 5, min_columns: 6, min_rows: 4 }; }
+  getGridOptions() { return this.mapHidden ? { columns: 12, rows: 3, min_columns: 6, min_rows: 2 } : { columns: 12, rows: 5, min_columns: 6, min_rows: 4 }; }
   static getStubConfig(hass: Hass) {
     return { entity: Object.keys(hass.states).find((id) => id.startsWith('vacuum.')) || 'vacuum.robot' };
   }
@@ -109,8 +109,11 @@ export class FlatwhiteVacuumCard extends HTMLElement {
     const titles = el('div', 'titles');
     this.nodes.name = el('h2');
     this.nodes.status = el('p', 'status');
+    // What a clean has covered so far, when there is no map to carry it.
+    this.nodes.covered = el('p', 'covered');
+    this.nodes.covered.hidden = true;
     this.nodes.issue = el('span', 'issue'); this.nodes.issue.setAttribute('role', 'status'); this.nodes.issue.hidden = true;
-    titles.append(this.nodes.name, this.nodes.status, this.nodes.issue);
+    titles.append(this.nodes.name, this.nodes.status, this.nodes.covered, this.nodes.issue);
     this.nodes.battery = el('span', 'chip');
     const product = el('img', 'product');
     product.alt = '';
@@ -212,6 +215,8 @@ export class FlatwhiteVacuumCard extends HTMLElement {
 
   /** Whether the folded list of rooms is shown (see `rooms_view`). Closed until the toggle is tapped. */
   private roomsOpen = false;
+  /** Whether the map is switched off (see `update`): it has no section then, and its room pins aren't offered. */
+  private mapHidden = false;
 
   private async call(domain: string, service: string, data: Record<string, unknown>, done?: () => void) {
     if (this.busy || !this.data) return;
@@ -290,7 +295,7 @@ export class FlatwhiteVacuumCard extends HTMLElement {
   private layoutMap() {
     const box = this.nodes.mapBox;
     const img = this.nodes.map as HTMLImageElement;
-    if (!box || !img.naturalWidth) return;
+    if (!box || !img.naturalWidth || this.mapHidden) return;
     const cw = box.clientWidth, ch = box.clientHeight;
     let bx = 0, by = 0, bw = img.naturalWidth, bh = img.naturalHeight;
     if (this.calib && this.mapRooms.length) {
@@ -340,7 +345,7 @@ export class FlatwhiteVacuumCard extends HTMLElement {
   private renderRooms(rooms: VacuumRoom[], geometry: MapRoom[], current: string, locked: boolean) {
     const known = new Map(rooms.map((r) => [String(r.id), r]));
     const pickable = !!this.cleaning;
-    const pins = pickable && this.calib ? geometry.map((r) => ({ ...r, name: known.get(String(r.id))?.name ?? r.name, icon: known.get(String(r.id))?.icon ?? r.icon })) : [];
+    const pins = pickable && this.calib && !this.mapHidden ? geometry.map((r) => ({ ...r, name: known.get(String(r.id))?.name ?? r.name, icon: known.get(String(r.id))?.icon ?? r.icon })) : [];
     this.mapRooms = pins;
     const chips = pickable && !pins.length ? rooms : [];
     for (const id of [...this.selected]) if (!known.has(String(id)) && !pins.some((r) => r.id === id)) this.selected.delete(id);
@@ -414,26 +419,33 @@ export class FlatwhiteVacuumCard extends HTMLElement {
     const paused = state === 'paused';
 
     setText(n.name, this.config.name || 'Robot vacuum');
-    const where = state === 'cleaning' && has(current) ? ` · ${current}` : '';
-    setText(n.status, (STATUS[state] ?? readable(state)) + where);
-    setText(n.battery, Number.isFinite(battery) ? `${Math.round(battery)}%${charging ? ' ⚡' : ''}` : '');
-    n.battery.hidden = !Number.isFinite(battery);
-
-    // Map: an image or camera entity. Its picture's signed URL changes with every new frame; only reload when it does.
-    const cam = this.e('map');
-    const pic: string = cam?.attributes.entity_picture ?? '';
-    const src = !pic ? '' : pic.startsWith('data:') ? pic : `${pic}${pic.includes('?') ? '&' : '?'}t=${encodeURIComponent(cam!.state)}`;
-    if (src !== this.mapSrc) { this.mapSrc = src; (n.map as HTMLImageElement).src = src || ''; }
-    n.map.hidden = !src;
-    n.mapEmpty.hidden = !!src;
-
+    // What a clean has covered so far: a chip on the map, or a line under the status when there is no map.
     const area = this.e('area'), time = this.e('time');
     const bits = running || paused ? [
       has(area?.state) ? `${area!.state} ${area!.attributes.unit_of_measurement ?? 'm²'}` : '',
       has(time?.state) ? `${minutes(time!.state, time!.attributes.unit_of_measurement)} min` : '',
     ].filter(Boolean) : [];
-    setText(n.progress, bits.join(' · '));
-    n.progress.hidden = !bits.length;
+    // The map can be switched off (`show_map: false`, or `entities: { map: none }`): no section for it, and no pins on it.
+    const hideMap = this.config.show_map === false || this.bound.ids.map === '';
+    this.mapHidden = hideMap;
+    const where = state === 'cleaning' && has(current) ? ` · ${current}` : '';
+    setText(n.status, (STATUS[state] ?? readable(state)) + where);
+    setText(n.covered, hideMap ? bits.join(' · ') : '');
+    n.covered.hidden = !hideMap || !bits.length;
+    setText(n.battery, Number.isFinite(battery) ? `${Math.round(battery)}%${charging ? ' ⚡' : ''}` : '');
+    n.battery.hidden = !Number.isFinite(battery);
+
+    // Map: an image or camera entity. Its picture's signed URL changes with every new frame; only reload when it does. Hidden, it isn't fetched at all.
+    const cam = this.e('map');
+    const pic: string = hideMap ? '' : cam?.attributes.entity_picture ?? '';
+    const src = !pic ? '' : pic.startsWith('data:') ? pic : `${pic}${pic.includes('?') ? '&' : '?'}t=${encodeURIComponent(cam!.state)}`;
+    if (src !== this.mapSrc) { this.mapSrc = src; (n.map as HTMLImageElement).src = src || ''; }
+    n.mapBox.hidden = hideMap;
+    n.card.classList.toggle('no-map', hideMap);
+    n.map.hidden = !src;
+    n.mapEmpty.hidden = !!src;
+    setText(n.progress, hideMap ? '' : bits.join(' · '));
+    n.progress.hidden = hideMap || !bits.length;
 
     // Rooms, from the YAML, the vacuum, the integration's service (Roborock) or the map itself, in that order.
     const geometry = mapRooms(cam?.attributes.rooms);

@@ -23,6 +23,8 @@ export interface VacuumConfig {
   name?: string;
   /** The map picture: an `image` or `camera` entity. Shorthand for `entities.map`. */
   map?: string;
+  /** `false` hides the map, and with it the room pins on it: rooms are then picked from the list, and what a clean has covered shows in a line under the status. */
+  show_map?: boolean;
   /** Rooms to offer when the integration doesn't list them. Their ids are what the clean service expects. */
   rooms?: VacuumRoom[];
   /** How to clean just the picked rooms, for integrations Flatwhite doesn't know. */
@@ -64,6 +66,10 @@ export function readVacuum(value: unknown, path = 'vacuum', partial = false): Va
       if ((typeof id !== 'number' && typeof id !== 'string') || id === '' || typeof room?.name !== 'string' || !room.name) throw new Error(`${at(`rooms[${i}]`)} needs an id and a name, for example { id: 16, name: Kitchen }`);
       return { id, name: room.name, ...(typeof room.icon === 'string' ? { icon: room.icon } : {}) };
     });
+  }
+  if (v.show_map != null) {
+    if (typeof v.show_map !== 'boolean') throw new Error(`${at('show_map')} must be true or false`);
+    out.show_map = v.show_map;
   }
   if (v.rooms_view != null) {
     // `popup` is what `menu` was called while the rooms opened in a dialog.

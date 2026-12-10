@@ -147,6 +147,35 @@ describe('Robot vacuum card with a Roborock', () => {
     expect(text(root, '.status')).toBe('Cleaning · Kitchen');
     expect(text(root, '.progress')).toBe('12.5 m² · 10 min');
   });
+  test('show_map: false takes the map away and loads nothing; what a clean has covered goes under the status', () => {
+    const { hass } = roborock();
+    hass.states['vacuum.roborock_s7'] = { ...hass.states['vacuum.roborock_s7'], state: 'cleaning' };
+    const { card, root } = mount({ entity: 'vacuum.roborock_s7', show_map: false }, hass);
+    expect((root.querySelector('.map') as HTMLElement).hidden).toBe(true);
+    expect(root.querySelector('.vacuum')!.classList.contains('no-map')).toBe(true);
+    expect(root.querySelector('.map img')!.getAttribute('src') || '').toBe('');
+    expect(text(root, '.status')).toBe('Cleaning · Kitchen');
+    expect(text(root, '.covered')).toBe('12.5 m² · 10 min');
+    expect((root.querySelector('.covered') as HTMLElement).hidden).toBe(false);
+    expect((root.querySelector('.progress') as HTMLElement).hidden).toBe(true);
+    expect(card.getGridOptions().rows).toBe(3);
+    // Left alone, the map is there with the chip on it, as before, and nothing is said twice.
+    const shown = mount({ entity: 'vacuum.roborock_s7' }, hass);
+    expect((shown.root.querySelector('.map') as HTMLElement).hidden).toBe(false);
+    expect(shown.root.querySelector('.vacuum')!.classList.contains('no-map')).toBe(false);
+    expect(text(shown.root, '.status')).toBe('Cleaning · Kitchen');
+    expect((shown.root.querySelector('.covered') as HTMLElement).hidden).toBe(true);
+    expect(text(shown.root, '.progress')).toBe('12.5 m² · 10 min');
+    expect(shown.card.getGridOptions().rows).toBe(5);
+  });
+  test('a map switched off with none is gone, not an empty box, and show_map must be true or false', () => {
+    const { hass } = roborock();
+    const { root } = mount({ entity: 'vacuum.roborock_s7', entities: { map: 'none' } }, hass);
+    expect((root.querySelector('.map') as HTMLElement).hidden).toBe(true);
+    expect(() => readVacuum({ entity: 'vacuum.x', show_map: 'no' })).toThrow('vacuum.show_map must be true or false');
+    expect(readVacuum({ entity: 'vacuum.x', show_map: false }).show_map).toBe(false);
+    expect(readVacuum({ entity: 'vacuum.x', show_map: null }).show_map).toBeUndefined();
+  });
   test('suction steps through the vacuum\'s fan speeds', async () => {
     const { hass, calls } = roborock();
     const { root } = mount({ entity: 'vacuum.roborock_s7' }, hass);
@@ -414,6 +443,19 @@ describe('Robot vacuum card with a Dreame: the map still carries the rooms', () 
     const calls: unknown[][] = [];
     return { hass, calls };
   };
+  test('without the map there are no pins on it, and the rooms are picked from the list instead', async () => {
+    const { hass, calls } = dreame();
+    const { root } = mount({ entity: 'vacuum.mova', show_map: false }, hass);
+    expect((root.querySelector('.map') as HTMLElement).hidden).toBe(true);
+    expect(root.querySelectorAll('.pin').length).toBe(0);
+    const chips = [...root.querySelectorAll<HTMLButtonElement>('.rooms .room')];
+    expect(chips.map(c => c.textContent)).toEqual(['Kitchen', 'Hall']);
+    expect(text(root, '.hint')).toBe('Choose rooms to clean just those');
+    chips[1].click();
+    (root.querySelector('.primary') as HTMLButtonElement).click();
+    await settle();
+    expect(calls).toEqual([['dreame_vacuum', 'vacuum_clean_segment', { entity_id: 'vacuum.mova', segments: [2] }]]);
+  });
   test('rooms are pins on the map, and cleaning uses the Dreame service', async () => {
     const { hass, calls } = dreame();
     const { root } = mount({ entity: 'vacuum.mova' }, hass);

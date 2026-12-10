@@ -30,12 +30,17 @@ ha-icon { --mdc-icon-size: 18px; }
   border-radius: 28px;
   min-width: 0;
 }
+/* Without the map nothing takes up the spare room, so the card is as tall as what it shows. */
+.vacuum.no-map { grid-template-rows: none; align-content: start; min-height: 0; }
 
 header { display: flex; align-items: center; gap: 12px; }
 .titles { flex: 1; min-width: 0; }
 h2 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
 h3 { margin: 0; font-size: 14px; font-weight: 650; }
 .status { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+/* What a clean has covered so far, under the status, when there is no map to carry it. */
+.covered { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.covered[hidden] { display: none; }
 /* What the robot reports, as a warm chip under the status. */
 .issue { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; padding: 5px 11px 5px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 22%, transparent); }
 .issue ha-icon { --mdc-icon-size: 16px; }
@@ -52,6 +57,7 @@ h3 { margin: 0; font-size: 14px; font-weight: 650; }
   background: var(--map); display: grid; place-items: center; cursor: pointer;
   box-shadow: inset 0 0 0 1px var(--rim-low);
 }
+.map[hidden] { display: none; }
 .map img { position: absolute; display: block; max-width: none; }
 .pins { position: absolute; inset: 0; pointer-events: none; }
 .pin {

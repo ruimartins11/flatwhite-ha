@@ -414,12 +414,13 @@ vacuum:
     service: vacuum.send_command
     data: { command: app_segment_clean, params: [{ segments: "{rooms}" }] }
   rooms_view: auto                        # auto (default), menu or list: how the rooms are picked from a list
+  show_map: true                          # false hides the map
   entities:
     battery: sensor.roborock_s7_battery
     error: sensor.roborock_s7_vacuum_error
 ```
 
-**The map** is an `image` or `camera` entity on the vacuum's device. Roborock has one image per floor, and the card shows the one for the floor the vacuum has selected. If yours isn't shown, find it in **Developer tools → States** (search `image.` or `camera.` and your vacuum's name) and set `map:`.
+**The map** is an `image` or `camera` entity on the vacuum's device. Roborock has one image per floor, and the card shows the one for the floor the vacuum has selected. If yours isn't shown, find it in **Developer tools → States** (search `image.` or `camera.` and your vacuum's name) and set `map:`. To hide the map, set `show_map: false` (`entities: { map: none }` does the same): the card is then only as tall as what it shows, the map isn't even fetched, the rooms are picked from the list (a Dreame's pins live on the map), and the area and time of a clean move to a line under the status.
 
 **Rooms.** On a Dreame the map says where each room is, so you tap the room on the map. Most integrations don't, so the rooms are a list under the map. Roborock's rooms are read from the integration (`roborock.get_maps`, for the floor it is on). Rooms you write under `rooms:` replace those, which is also how any other integration gets rooms; the `id` is whatever its clean service expects, a number or text.
 

@@ -1,5 +1,5 @@
 // Customise mode: the edit session, saving it to the dashboard, and the edit chrome drawn over the home page.
-import { APPLIANCE_KEYS, applyEdits, CARD_KEYS, type ApplianceKey, type CardKey, customiseYaml, findCards, type CardPath, type Edit, replaceAt, type Room } from './customise';
+import { APPLIANCE_KEYS, applyEdits, CARD_KEYS, type ApplianceKey, type CardKey, type CardSize, customiseYaml, findCards, HEIGHT_MAX, type CardPath, type Edit, replaceAt, type Room, stepHeight, stepWidth, widthLabel } from './customise';
 import { dragReorder, moveItem } from './drag';
 import { screenScale } from './scale';
 import { button, el, icon, type Hass } from './types';
@@ -38,7 +38,7 @@ export function dashboardPath(pathname: string): string | null {
  * Storage can be missing, blocked or full, so every access is guarded and a failure just means nothing is kept.
  */
 export const editsKey = (pathname: string) => `flatwhite-customise:${dashboardPath(pathname) ?? 'lovelace'}`;
-const EDIT_KINDS = new Set<Edit['kind']>(['roomOrder', 'overviewOrder', 'roomName', 'roomIcon', 'hide', 'place', 'lightsGrouping']);
+const EDIT_KINDS = new Set<Edit['kind']>(['roomOrder', 'overviewOrder', 'roomName', 'roomIcon', 'hide', 'place', 'lightsGrouping', 'size']);
 export function storeEdits(storage: Storage | undefined, key: string, edits: Edit[]) {
   try {
     if (edits.length) storage?.setItem(key, JSON.stringify(edits)); else storage?.removeItem(key);
@@ -110,6 +110,8 @@ export interface CustomiseView {
   /** Every overview card key in overview order (cards not on the page included). */
   overviewOrder: CardKey[];
   overviewHidden: CardKey[];
+  /** The sizes cards have been given (`customise.overview.sizes`), this session's edits applied. */
+  sizes?: Partial<Record<CardKey, CardSize>>;
   /** Lights and speakers left out. */
   hiddenEntities: string[];
   /** Whether the overview Lights card is grouped by room. */
@@ -242,6 +244,7 @@ function editCards(main: HTMLElement, view: CustomiseView) {
     box.append(bar);
     if (key === 'lights') box.append(lightsGroupingToggle(view, `${sel} .lights-grouping`));
     if ((APPLIANCE_KEYS as CardKey[]).includes(key)) box.append(roomMenu(key as ApplianceKey, name, view, `${sel} select`));
+    box.append(sizeControls(key, name, card, view, sel));
     covers.push([card, box]);
     return box;
   });
@@ -263,6 +266,76 @@ function editCards(main: HTMLElement, view: CustomiseView) {
   if (!covers.length) return;
   main.append(layer);
   follow(layer, main, covers);
+}
+
+/** How many of the page's 12 columns `card` takes now, from where it is laid out. */
+function currentColumns(card: HTMLElement) {
+  const bento = card.parentElement;
+  if (!bento || !card.offsetWidth) return 4;
+  const gap = parseFloat(getComputedStyle(bento).columnGap) || 0;
+  const column = (bento.clientWidth - gap * 11) / 12;
+  return Math.min(12, Math.max(1, Math.round((card.offsetWidth + gap) / (column + gap))));
+}
+
+/** The least height `card` can have: what its content needs, measured by letting it shrink to that for a moment. */
+function naturalHeight(card: HTMLElement) {
+  const { minHeight, height, alignSelf } = card.style;
+  Object.assign(card.style, { minHeight: '0', height: 'auto', alignSelf: 'start' });
+  const natural = card.offsetHeight;
+  Object.assign(card.style, { minHeight, height, alignSelf });
+  return natural;
+}
+
+/**
+ * A card's size: its Width in the page's 12 columns (a quarter to the whole row) and its Height. A card with no size
+ * of its own shows what the page gives it now (and Height "Auto": as tall as its row). A set height is how tall the
+ * card is, never less than its content, and it no longer stretches to its row. Reset gives the card back to the page.
+ */
+function sizeControls(key: CardKey, name: string, card: HTMLElement, view: CustomiseView, sel: string) {
+  const size = view.sizes?.[key] ?? {};
+  const field = el('div', 'card-size');
+  field.dataset.noDrag = '';
+  const edit = (edits: Edit[], then: string) => view.edit(edits, `${sel} .${then}`);
+  const group = (label: string, glyph: string, ...parts: HTMLElement[]) => {
+    const g = el('div', 'size-group');
+    g.setAttribute('role', 'group');
+    g.setAttribute('aria-label', `${name} ${label}`);
+    g.append(icon(glyph), ...parts);
+    return g;
+  };
+  const tool = (cls: string, label: string, glyph: string, act: (self: HTMLButtonElement) => void, off = false) => {
+    const b: HTMLButtonElement = button(label, glyph, () => act(b), `card-tool ${cls}`);
+    b.disabled = off;
+    return b;
+  };
+
+  const columns = size.width ?? currentColumns(card);
+  const narrower = stepWidth(columns, -1), wider = stepWidth(columns, 1);
+  const width = el('span', 'size-value', widthLabel(columns));
+  width.classList.toggle('custom', size.width !== undefined);
+  field.append(group('width', 'mdi:arrow-expand-horizontal',
+    tool('size-narrower', `Make ${name} narrower`, 'mdi:minus', () => edit([{ kind: 'size', card: key, width: narrower }], 'size-narrower'), narrower === columns),
+    width,
+    tool('size-wider', `Make ${name} wider`, 'mdi:plus', () => edit([{ kind: 'size', card: key, width: wider }], 'size-wider'), wider === columns)));
+
+  // Height steps from how tall the card is now, so every press shows. At its content it can't go shorter.
+  const height = el('span', 'size-value', size.height ? `${size.height} px` : 'Auto');
+  height.classList.toggle('custom', size.height !== undefined);
+  field.append(group('height', 'mdi:arrow-expand-vertical',
+    tool('size-shorter', `Make ${name} shorter`, 'mdi:minus', self => {
+      const now = card.offsetHeight, next = stepHeight(now, -1, naturalHeight(card));
+      if (next >= now) self.disabled = true; else edit([{ kind: 'size', card: key, height: next }], 'size-shorter');
+    }),
+    height,
+    tool('size-taller', `Make ${name} taller`, 'mdi:plus', () => {
+      const now = card.offsetHeight, next = stepHeight(now, 1);
+      if (next > now) edit([{ kind: 'size', card: key, height: next }], 'size-taller');
+    }, (size.height ?? 0) >= HEIGHT_MAX)));
+
+  if (size.width !== undefined || size.height !== undefined) {
+    field.append(tool('size-reset', `Reset ${name} size`, 'mdi:restore', () => edit([{ kind: 'size', card: key, width: null, height: null }], 'size-narrower')));
+  }
+  return field;
 }
 
 /** A native checkbox keeps this available to touch, keyboard and assistive technology. */

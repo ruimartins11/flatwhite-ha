@@ -48,7 +48,7 @@ Flatwhite is the opposite trade:
 - **One line, and it's done.** Add `type: custom:flatwhite-home-card` and it builds itself from your areas, lights, speakers and integrations. A new lamp or a new room shows up on its own.
 - **Calm enough to live with.** Frosted glass, one soft light, real photos of your own devices, a warm dark mode. It shows what's happening right now and stays quiet otherwise, so it reads at a glance on a wall tablet, a phone or a desktop.
 - **Cards that replace whole setups.** Tap rooms on the robot vacuum's map to clean just those, watch the 3D printer's camera, see the dishwasher's finish time, the car's range, the espresso machine's boilers, and a week of electricity by night, day and peak rate, each in one card that already knows your integration.
-- **Arrange it by touching it.** Drag rooms and cards into your own order, hide what you don't use, choose which room each appliance lives in, without opening YAML ([Customise without YAML](#customise-without-yaml)).
+- **Arrange it by touching it.** Drag rooms and cards into your own order, make a card wider or taller, hide what you don't use, choose which room each appliance lives in, without opening YAML ([Customise without YAML](#customise-without-yaml)).
 - **Free, and installs through HACS.**
 
 ## What's in it
@@ -194,12 +194,15 @@ If you're a Home Assistant admin, the pencil in the left rail opens **Customise*
 
 - **Rooms:** drag the room pills to reorder them, hide a room with its eye, or tap a room to rename it or change its icon.
 - **Overview cards:** drag a card to move it (or use its Move earlier / Move later buttons), or hide it from the overview with its eye. A hidden card still shows on its room page.
+- **Card sizes:** every card has **Width** and **Height** at its foot, each a minus and a plus around its value. Width steps through the page's 12 columns: a quarter, a third, a half, two thirds, three quarters and the whole row. Height steps by about 40 px from how tall the card is now. **Auto** is what the page gives it; a card can't be made shorter than its content, and one with a height of its own no longer stretches to the height of its row. **Reset** gives the card back to the page. Everything else on the page moves to make room.
 - **Appliances:** pick which room page shows the coffee machine, TV, dishwasher, car, vacuum, printer, network or energy card, or choose **Overview only**.
 - **Lights and speakers:** leave one out with the eye on its tile or in the speaker picker.
 
 Hidden things stay on the page while you customise, faded, so you can bring them back. Press **Done** to save or **Cancel** to drop your changes.
 
 Done saves to the dashboard itself, so it looks the same on every device and everyone sees it. Your changes go under the card's `customise:` and `placement:` keys, which you can see and edit in the card's YAML. Nothing else in the card changes. If the dashboard is kept in a YAML file, or has more than one Flatwhite card, Flatwhite can't save it for you. In that case Done shows the YAML to paste into the card, with a Copy button.
+
+Sizes are for the overview; a room page keeps its own layout. A width is a share of the page, so on a narrower page (a tablet standing up) no card is narrower than half a row, and on a phone every card takes a whole row and its height is left out. A lights card given a width lays its tiles out for it.
 
 ## Configuration
 
@@ -272,6 +275,9 @@ customise:                     # what Customise writes; you can also write it by
   overview:
     order: [energy, weather, rooms, lights]   # card keys; cards not listed follow in their usual order
     hidden: [tesla]                           # hidden from the overview, still on its room page
+    sizes:                                    # a card's own size on the overview, see "Customise without YAML"
+      vacuum: { width: 6 }                    # columns of the page's 12 (3 to 12): half a row
+      camera: { width: 8, height: 520 }       # and at least this many pixels tall (160 to 1600)
   hidden_entities: [light.christmas_tree, media_player.kitchen_speaker]   # lights and speakers left out
 daily: https://example.com     # optional: a site serving latest.webp + history.json for the TV screen
 tv_screen: { left: 0.8, top: 1.7, width: 98.3, height: 90.2 }   # % of tv.webp

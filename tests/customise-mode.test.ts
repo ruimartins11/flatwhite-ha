@@ -81,6 +81,12 @@ describe('stored edits (an open session survives the dashboard reloading)', () =
     expect(storedEdits(storage, editsKey('/home-dash/main'))).toEqual(edits);
     expect(storedEdits(storage, editsKey('/other-dash/main'))).toEqual([]);
   });
+  test('a card size, with its null for "back to the page\'s", comes back as it went', () => {
+    const storage = fakeStorage();
+    const sizes: Edit[] = [{ kind: 'size', card: 'vacuum', width: 6, height: null }, { kind: 'size', card: 'tesla', width: null, height: null }];
+    storeEdits(storage, 'k', sizes);
+    expect(storedEdits(storage, 'k')).toEqual(sizes);
+  });
   test('no edits stores nothing and drops what was stored', () => {
     const storage = fakeStorage();
     const key = editsKey('/home-dash');
@@ -408,5 +414,99 @@ describe('lights grouping in Customise', () => {
       expect(received[1]).toEqual([{ kind: 'lightsGrouping', grouping: 'room' }]);
       page.remove();
     } finally { GlobalRegistrator.unregister(); }
+  });
+});
+
+describe('Width and Height in Customise', () => {
+  type Opts = { width?: number; natural?: number; sizes?: CustomiseView['sizes'] };
+  /** One card on a page, as Customise sees it: 405 wide on a 1256 grid, as tall as its row (431) unless let shrink to `natural`. */
+  function withCard({ width = 405, natural = 200, sizes }: Opts, run: (t: { card: HTMLElement; edits: [Edit[], string | undefined][]; root: HTMLElement; pill: () => HTMLElement }) => void) {
+    GlobalRegistrator.register({ url: 'http://localhost/' });
+    try {
+      const page = document.createElement('div');
+      const main = document.createElement('main');
+      main.innerHTML = '<div class="bento"><section data-card="rooms"></section></div>';
+      page.append(main);
+      document.body.append(page);
+      const card = main.querySelector<HTMLElement>('[data-card="rooms"]')!;
+      Object.defineProperty(main.querySelector('.bento'), 'clientWidth', { value: 1256 });
+      Object.defineProperty(card, 'offsetWidth', { value: width });
+      Object.defineProperty(card, 'offsetHeight', { get: () => (card.style.alignSelf === 'start' && card.style.height === 'auto' ? natural : 431) });
+      const edits: [Edit[], string | undefined][] = [];
+      const view: CustomiseView = {
+        session: new CustomiseSession(), cancel() {}, done() {}, dismissFallback() {},
+        rooms: [], areaRooms: [], hiddenRooms: [], overviewOrder: [...CARD_KEYS], overviewHidden: [], hiddenEntities: [], sizes,
+        placement: () => ({ value: 'none', found: 'none' }), edit: (e, focus) => { edits.push([e, focus]); },
+      };
+      customiseChrome(page, main, view);
+      run({ card, edits, root: page, pill: () => page.querySelector<HTMLElement>('.card-size')! });
+      page.remove();
+    } finally { GlobalRegistrator.unregister(); }
+  }
+  const button = (root: HTMLElement, name: string) => root.querySelector<HTMLButtonElement>(`.${name}`)!;
+  const focus = (cls: string) => `.card-edit[data-id="rooms"] .${cls}`;
+
+  test('a card with no size of its own shows what the page gives it, and steps from that', () => {
+    withCard({}, ({ root, edits, pill }) => {
+      expect([...pill().querySelectorAll('.size-value')].map(v => v.textContent)).toEqual(['⅓', 'Auto']);
+      expect(pill().closest('[data-no-drag]')).toBe(pill());
+      expect(root.querySelector('.size-reset')).toBeNull();
+      button(root, 'size-wider').click();
+      button(root, 'size-narrower').click();
+      expect(edits).toEqual([
+        [[{ kind: 'size', card: 'rooms', width: 6 }], focus('size-wider')],
+        [[{ kind: 'size', card: 'rooms', width: 3 }], focus('size-narrower')],
+      ]);
+    });
+  });
+
+  test('a card with a size shows it, and Reset gives the card back to the page', () => {
+    withCard({ sizes: { rooms: { width: 8, height: 520 } } }, ({ root, edits, pill }) => {
+      expect([...pill().querySelectorAll('.size-value')].map(v => v.textContent)).toEqual(['⅔', '520 px']);
+      expect([...pill().querySelectorAll('.size-value.custom')].length).toBe(2);
+      button(root, 'size-wider').click();
+      button(root, 'size-reset').click();
+      expect(edits[0][0]).toEqual([{ kind: 'size', card: 'rooms', width: 9 }]);
+      expect(edits[1]).toEqual([[{ kind: 'size', card: 'rooms', width: null, height: null }], focus('size-narrower')]);
+    });
+  });
+
+  test('a quarter is the narrowest and the whole row the widest', () => {
+    withCard({ sizes: { rooms: { width: 3 } } }, ({ root }) => {
+      expect(button(root, 'size-narrower').disabled).toBe(true);
+      expect(button(root, 'size-wider').disabled).toBe(false);
+    });
+    withCard({ sizes: { rooms: { width: 12 } } }, ({ root }) => {
+      expect(button(root, 'size-wider').disabled).toBe(true);
+      expect(button(root, 'size-narrower').disabled).toBe(false);
+    });
+  });
+
+  test('height steps from how tall the card is now, and it can shrink to its content, no further', () => {
+    withCard({ natural: 200 }, ({ root, card, edits }) => {
+      button(root, 'size-taller').click();
+      button(root, 'size-shorter').click();
+      expect(edits).toEqual([
+        [[{ kind: 'size', card: 'rooms', height: 470 }], focus('size-taller')],
+        [[{ kind: 'size', card: 'rooms', height: 390 }], focus('size-shorter')],
+      ]);
+      // Measuring what the content needs leaves the card as it was.
+      expect([card.style.minHeight, card.style.height, card.style.alignSelf]).toEqual(['', '', '']);
+    });
+    withCard({ natural: 431 }, ({ root, edits }) => {
+      button(root, 'size-shorter').click();
+      expect(edits).toEqual([]);
+      expect(button(root, 'size-shorter').disabled).toBe(true);
+    });
+    withCard({ natural: 425 }, ({ root, edits }) => {
+      button(root, 'size-shorter').click();
+      expect(edits[0][0]).toEqual([{ kind: 'size', card: 'rooms', height: 430 }]);
+    });
+  });
+
+  test('a card at the tallest cannot be made taller', () => {
+    withCard({ sizes: { rooms: { height: 1600 } } }, ({ root }) => {
+      expect(button(root, 'size-taller').disabled).toBe(true);
+    });
   });
 });

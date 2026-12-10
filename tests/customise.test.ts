@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { CARD_KEYS, applyEdits, customiseRooms, customiseYaml, findCards, isDefaultOverviewOrder, overviewHidden, overviewOrder, replaceAt, withoutHidden, type CardKey, type Room } from '../src/customise';
+import { CARD_KEYS, applyEdits, customiseRooms, customiseYaml, findCards, isDefaultOverviewOrder, overviewHidden, overviewOrder, readSizes, replaceAt, stepHeight, stepWidth, widthLabel, withoutHidden, type CardKey, type Room } from '../src/customise';
 
 const room = (id: string): Room => ({ id, name: id.toUpperCase(), icon: 'mdi:home' });
 const abc = [room('a'), room('b'), room('c')];
@@ -224,5 +224,64 @@ describe('customiseYaml', () => {
     expect(y).toContain('a: "Mum: Dad"');
     expect(y).toContain('b: "#hash"');
     expect(y).toContain('c: "yes"');
+  });
+  test('sizes are numbers, not text', () => {
+    const y = customiseYaml({ customise: { overview: { sizes: { vacuum: { width: 6, height: 480 } } } } });
+    expect(y).toBe('customise:\n  overview:\n    sizes:\n      vacuum:\n        width: 6\n        height: 480\n');
+  });
+});
+
+describe('Card sizes', () => {
+  const sized = (edits: Parameters<typeof applyEdits>[1], base: Record<string, any> = { type: T }) => applyEdits(base, edits);
+  test('a width and a height are set one at a time, and the other is left as it is', () => {
+    const wide = sized([{ kind: 'size', card: 'vacuum', width: 6 }]);
+    expect(wide.customise).toEqual({ overview: { sizes: { vacuum: { width: 6 } } } });
+    const tall = sized([{ kind: 'size', card: 'vacuum', height: 480 }], wide);
+    expect(tall.customise.overview.sizes.vacuum).toEqual({ width: 6, height: 480 });
+    expect(sized([{ kind: 'size', card: 'vacuum', width: 8 }], tall).customise.overview.sizes.vacuum).toEqual({ width: 8, height: 480 });
+  });
+  test('null clears one, and a card left with nothing leaves no trace', () => {
+    const both = sized([{ kind: 'size', card: 'tesla', width: 4, height: 400 }, { kind: 'size', card: 'vacuum', width: 6 }]);
+    expect(sized([{ kind: 'size', card: 'tesla', height: null }], both).customise.overview.sizes).toEqual({ tesla: { width: 4 }, vacuum: { width: 6 } });
+    expect(sized([{ kind: 'size', card: 'tesla', width: null, height: null }], both).customise.overview.sizes).toEqual({ vacuum: { width: 6 } });
+    const reset = sized([{ kind: 'size', card: 'vacuum', width: null }], sized([{ kind: 'size', card: 'vacuum', width: 6 }]));
+    expect(reset).toEqual({ type: T });
+  });
+  test('sits beside the order and the hidden cards, and does not touch the input', () => {
+    const base = { type: T, customise: { overview: { order: ['energy'], hidden: ['tesla'] } } };
+    const copy = structuredClone(base);
+    const out = sized([{ kind: 'size', card: 'energy', width: 12 }], base);
+    expect(out.customise.overview).toEqual({ order: ['energy'], hidden: ['tesla'], sizes: { energy: { width: 12 } } });
+    expect(base).toEqual(copy);
+  });
+
+  test('the YAML is read into widths and heights', () => {
+    expect(readSizes(undefined)).toEqual({});
+    expect(readSizes({ vacuum: { width: 6, height: 480.4 }, tesla: { width: '4' }, energy: { height: '600' }, camera: {} })).toEqual({ vacuum: { width: 6, height: 480 }, tesla: { width: 4 }, energy: { height: 600 } });
+  });
+  test('anything else is reported with its path', () => {
+    expect(() => readSizes('wide')).toThrow('customise.overview.sizes must list cards');
+    expect(() => readSizes({ vaccum: { width: 6 } })).toThrow('customise.overview.sizes.vaccum is not an overview card (weather, rooms');
+    expect(() => readSizes({ vacuum: 6 })).toThrow('customise.overview.sizes.vacuum must have a width, a height or both');
+    expect(() => readSizes({ vacuum: { depth: 3 } })).toThrow('customise.overview.sizes.vacuum.depth is not a size (width or height)');
+    for (const width of [2, 13, 4.5, 'wide', true]) expect(() => readSizes({ vacuum: { width } })).toThrow('customise.overview.sizes.vacuum.width must be a whole number of columns, from 3 to 12');
+    for (const height of [159, 1601, NaN]) expect(() => readSizes({ vacuum: { height } })).toThrow('customise.overview.sizes.vacuum.height must be a number of pixels, from 160 to 1600');
+    expect(() => readSizes({ vacuum: { height: 'tall' } }, 'x')).toThrow('x.vacuum.height must be a number of pixels');
+  });
+
+  test('width steps through a quarter, a third, a half, two thirds, three quarters and the row', () => {
+    expect([3, 4, 6, 8, 9, 12].map(w => stepWidth(w, 1))).toEqual([4, 6, 8, 9, 12, 12]);
+    expect([3, 4, 6, 8, 9, 12].map(w => stepWidth(w, -1))).toEqual([3, 3, 4, 6, 8, 9]);
+    expect([stepWidth(5, 1), stepWidth(5, -1), stepWidth(10, 1), stepWidth(10, -1)]).toEqual([6, 4, 12, 9]);
+    expect([3, 4, 6, 8, 9, 12, 5].map(widthLabel)).toEqual(['¼', '⅓', '½', '⅔', '¾', 'Full', '5/12']);
+  });
+  test('height steps by about forty pixels, in tens, within its limits and never under the floor', () => {
+    expect(stepHeight(431, 1)).toBe(470);
+    expect(stepHeight(431, -1)).toBe(390);
+    expect(stepHeight(431, -1, 420)).toBe(420);
+    expect(stepHeight(431, -1, 425)).toBe(430);
+    expect(stepHeight(170, -1)).toBe(160);
+    expect(stepHeight(1590, 1)).toBe(1600);
+    expect(stepHeight(1600, 1)).toBe(1600);
   });
 });

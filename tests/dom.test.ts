@@ -665,3 +665,61 @@ describe('Lights grouped by room', async () => {
     expect(root.querySelectorAll('.lights-section > .lights-grid .light-tile').length).toBe(4);
   });
 });
+
+describe('Card sizes on the overview', async () => {
+  const { FlatwhiteHomeCard } = await import('../src/home');
+  const config = {
+    discover: false,
+    rooms: [{ id: 'kitchen', name: 'Kitchen', icon: 'mdi:silverware' }],
+    lights: [{ entity: 'light.island', name: 'Island', room: 'kitchen' }],
+    media: [{ entity: 'media_player.kitchen', name: 'Kitchen speaker', room: 'kitchen' }],
+  };
+  const hass = {
+    states: {
+      'light.island': { entity_id: 'light.island', state: 'on', attributes: { brightness: 200, supported_color_modes: ['brightness'] } },
+      'media_player.kitchen': { entity_id: 'media_player.kitchen', state: 'idle', attributes: { supported_features: 0 } },
+    },
+    user: { name: 'Sam' }, locale: { language: 'en-IE' }, themes: { darkMode: false }, connection: { connected: true },
+    callService: async () => undefined, callWS: async () => ({}),
+  };
+  const setup = async (customise?: unknown) => {
+    const card = mount<any>(FlatwhiteHomeCard);
+    card.setConfig({ ...config, customise });
+    document.body.append(card);
+    card.hass = hass;
+    await settle();
+    return { card, root: card.shadowRoot as ShadowRoot };
+  };
+  const sizeOf = (e: HTMLElement) => ({ w: e.dataset.w, wide: e.style.getPropertyValue('--w'), medium: e.style.getPropertyValue('--wm'), h: e.dataset.h, tall: e.style.getPropertyValue('--h') });
+
+  test('a width and a height reach their card as what the CSS lays out by', async () => {
+    const { root } = await setup({ overview: { sizes: { rooms: { width: 8, height: 400 }, media: { width: 4 }, lights: { height: 300 } } } });
+    expect(sizeOf(root.querySelector('.rooms-card')!)).toEqual({ w: '', wide: '8', medium: '8', h: '', tall: '400px' });
+    // On a medium page a card is never narrower than half a row.
+    expect(sizeOf(root.querySelector('.media-card')!)).toEqual({ w: '', wide: '4', medium: '6', h: undefined, tall: '' });
+    expect(sizeOf(root.querySelector('.lights-section')!)).toEqual({ w: undefined, wide: '', medium: '', h: '', tall: '300px' });
+    // Gaps the widths leave are filled like a reordering's.
+    expect((root.querySelector('.bento') as HTMLElement).dataset.sized).toBe('');
+  });
+
+  test('with no size, nothing is set and the CSS lays the page out as it always did', async () => {
+    const { root } = await setup({ overview: { hidden: ['weather'] } });
+    expect(root.querySelectorAll('[data-w], [data-h]').length).toBe(0);
+    expect((root.querySelector('.bento') as HTMLElement).dataset.sized).toBeUndefined();
+  });
+
+  test('a room page keeps its own layout', async () => {
+    const { root } = await setup({ overview: { sizes: { rooms: { width: 8 }, media: { width: 4, height: 400 } } } });
+    (root.querySelector('.room-open') as HTMLElement).click();
+    await settle();
+    expect(root.querySelector('.media-card')).not.toBeNull();
+    expect(root.querySelectorAll('[data-w], [data-h]').length).toBe(0);
+    expect((root.querySelector('.bento') as HTMLElement).dataset.sized).toBeUndefined();
+  });
+
+  test('a size that makes no sense is reported when the dashboard loads', () => {
+    const card = mount<any>(FlatwhiteHomeCard);
+    expect(() => card.setConfig({ ...config, customise: { overview: { sizes: { vacuum: { width: 2 } } } } })).toThrow('customise.overview.sizes.vacuum.width must be a whole number of columns, from 3 to 12');
+    expect(() => card.setConfig({ ...config, customise: { overview: { sizes: { sofa: { width: 6 } } } } })).toThrow('customise.overview.sizes.sofa is not an overview card');
+  });
+});

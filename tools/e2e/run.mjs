@@ -557,6 +557,109 @@ async function scaleScenario(name, options) {
   await context.close();
 }
 
+/** A card's own size: from the YAML on a wide, a medium and a narrow page, from Customise, and on a scaled page. */
+async function sizeScenario(name, options) {
+  const context = await browser.newContext({ ...options, timezoneId: 'Europe/Dublin', locale: 'en-IE' });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  const open = async () => {
+    await page.goto(`${server.url}/?extra=1&mapping=1&energy=1&admin=1&nolens=1${bundleQuery}`);
+    await page.waitForFunction(() => window.harness?.ready);
+    // Content that arrives with the first update (the vacuum's rooms, the car's picture) would change heights later.
+    await page.evaluate(() => harness.patch('sensor.unrelated_1', '5'));
+    await page.waitForTimeout(500);
+  };
+  await open();
+  await page.evaluate(() => localStorage.removeItem('flatwhite-home'));
+  await open();
+  const home = page.locator('flatwhite-home-card');
+  const card = key => home.locator(`.bento > [data-card="${key}"]`);
+  const size = key => card(key).evaluate(e => { const r = e.getBoundingClientRect(); return { width: r.width, height: r.height, top: r.top, align: getComputedStyle(e).alignSelf }; });
+  const sizes = value => page.evaluate(value => harness.configure({ ...harness.config, customise: { overview: { sizes: value } } }), value);
+  const near = (value, wanted, by = 2) => Math.abs(value - wanted) <= by;
+  const isWidth = (key, wanted) => poll(async () => (await size(key)).width, w => near(w, wanted), `${key} is ${wanted}px wide`);
+  const isHeight = (key, wanted) => poll(async () => (await size(key)).height, h => near(h, wanted), `${key} is ${wanted}px tall`);
+
+  // A 1256px page has 12 columns of 86.3px and gaps of 20px: a third of the row is 405px, a half 618px, two thirds 831px.
+  const normal = await size('rooms');
+  assert(near(normal.width, 405), `Rooms takes a third of the row: ${normal.width}`);
+  await sizes({ rooms: { width: 8 }, media: { width: 4 }, lights: { width: 6 } });
+  await isWidth('rooms', 831);
+  await isWidth('media', 405);
+  await isWidth('lights', 618);
+  // The lights lay their tiles out for the width they were given, instead of six across in whatever there is.
+  const tile = await home.locator('.lights-section .light-tile').first().evaluate(e => e.getBoundingClientRect().width);
+  assert(tile >= 150, `A lights section of half a row keeps tiles of a usable width: ${tile}`);
+
+  // A set height is how tall the card is, and it no longer stretches to its row; never less than its content.
+  await sizes({ tv: { height: 500 } });
+  await isHeight('tv', 500);
+  await sizes({ tv: { height: 200 } });
+  const content = await poll(() => size('tv'), t => t.height > 250, 'The TV holds to its content');
+  assert(content.height < (await size('rooms')).height, `and is no longer stretched to its row: ${content.height}`);
+  assert.equal(content.align, 'start');
+
+  // A medium page keeps every card at least half a row wide; a phone's page gives each a whole row, and no set height.
+  await sizes({ rooms: { width: 8 }, media: { width: 4 }, tv: { height: 500 } });
+  await page.setViewportSize({ width: 900, height: 900 });
+  const medium = await page.evaluate(() => harness.card.shadowRoot.querySelector('main').getBoundingClientRect().width);
+  const column = (medium - 220) / 12;
+  await isWidth('rooms', 8 * column + 7 * 20);
+  await isWidth('media', 6 * column + 5 * 20);
+  await page.setViewportSize({ width: 600, height: 900 });
+  await isWidth('rooms', await page.evaluate(() => harness.card.shadowRoot.querySelector('main').getBoundingClientRect().width));
+  assert.notEqual((await size('tv')).align, 'start', 'A phone ignores a set height');
+  await page.setViewportSize({ width: 1400, height: 900 });
+
+  // Customise: Width and Height steps, live, and Reset puts the card back to the page.
+  await sizes({});
+  await isWidth('rooms', 405);
+  await home.getByRole('button', { name: 'Customise' }).click();
+  await poll(() => home.locator('.card-edit').count(), n => n > 3, 'Customise covers every card');
+  const press = label => home.getByRole('button', { name: label, exact: true }).click();
+  await press('Make Rooms wider');
+  await isWidth('rooms', 618);
+  // The page is rebuilt on each step; the button that was pressed keeps the focus, so a keyboard can keep stepping.
+  assert((await home.evaluate(h => h.shadowRoot.activeElement?.className)).includes('size-wider'));
+  await press('Make Rooms wider');
+  await isWidth('rooms', 831);
+  await press('Make Rooms narrower');
+  await isWidth('rooms', 618);
+  const before = (await size('rooms')).height;
+  await press('Make Rooms taller');
+  await isHeight('rooms', Math.round((Math.round(before) + 40) / 10) * 10);
+  await poll(() => home.locator('.card-edit[data-id="rooms"] .size-value.custom').count(), n => n === 2, 'Rooms shows its own size');
+  await press('Reset Rooms size');
+  await isWidth('rooms', 405);
+  await isHeight('rooms', before);
+  assert.equal(await home.locator('.card-edit[data-id="rooms"] .size-reset').count(), 0);
+  await home.getByRole('button', { name: 'Cancel' }).click();
+  await home.getByRole('button', { name: 'Discard', exact: true }).click();
+  await poll(() => home.locator('.card-edit').count(), n => n === 0, 'Customise is left');
+
+  // On a page drawn at 70% a step is still a step of the card's own pixels, and the covers still lie over their cards.
+  await page.evaluate(() => localStorage.setItem('flatwhite-home', JSON.stringify({ scale: '0.7' })));
+  await open();
+  await home.getByRole('button', { name: 'Customise' }).click();
+  await poll(() => home.locator('.card-edit').count(), n => n > 3, 'Customise covers every card at 70%');
+  const small = (await size('rooms')).height;
+  await press('Make Rooms taller');
+  await poll(async () => (await size('rooms')).height, h => near((h - small) / 0.7, 40, 6), 'A step at 70% is about 40 of the card\'s own pixels');
+  await poll(() => home.evaluate(h => [...h.shadowRoot.querySelectorAll('.card-edit')].filter(box => {
+    const a = box.getBoundingClientRect(), b = h.shadowRoot.querySelector(`.bento > [data-card="${box.dataset.id}"]`).getBoundingClientRect();
+    return Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.width - b.width), Math.abs(a.height - b.height)) > 1.5;
+  }).length), n => n === 0, 'The covers follow the cards');
+  await page.evaluate(() => localStorage.removeItem('flatwhite-home'));
+  assert.deepEqual(errors, []);
+  report.scenarios.push({ name: `${name}-sizes`, result: 'passed', checks: [
+    'width in columns from the YAML', 'a lights section lays its tiles out for its width', 'a set height: exact, never under the content, not stretched to the row',
+    'a medium page keeps cards at least half a row; a phone one row and no set height', 'Customise: Width and Height steps, live, and Reset', 'a step is of the card\'s own pixels on a scaled page',
+  ] });
+  await context.close();
+}
+
 async function privacyOnLoad() {
   const context = await browser.newContext({ ...devices['Pixel 10 Pro'] });
   const page = await context.newPage();
@@ -618,8 +721,8 @@ async function performance(churn, nolens) {
 }
 
 try {
-  // E2E_ONLY=mapping (the mapped-devices scenarios) or E2E_ONLY=scale (the page's size) runs just those: a quick check while working on them.
-  const only = ['mapping', 'scale'].includes(process.env.E2E_ONLY) ? process.env.E2E_ONLY : '';
+  // E2E_ONLY=mapping (the mapped-devices scenarios), E2E_ONLY=scale (the page's size) or E2E_ONLY=sizes (the cards') runs just those: a quick check while working on them.
+  const only = ['mapping', 'scale', 'sizes'].includes(process.env.E2E_ONLY) ? process.env.E2E_ONLY : '';
   if (!process.argv.includes('--perf-only')) {
     if (!only) {
       await functional('desktop', { viewport: { width: 1280, height: 900 } });
@@ -633,6 +736,7 @@ try {
     }
     // A 12" tablet on the wall: about 1400 CSS pixels wide.
     if (!only || only === 'scale') await scaleScenario('wall-tablet', { viewport: { width: 1400, height: 900 } });
+    if (!only || only === 'sizes') await sizeScenario('wall-tablet', { viewport: { width: 1400, height: 900 } });
     if (!only) {
       await wallboxScenario('desktop',{viewport:{width:1280,height:900}});
       await wallboxScenario('android',devices['Pixel 10 Pro']);

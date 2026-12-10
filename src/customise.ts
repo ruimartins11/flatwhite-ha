@@ -12,10 +12,65 @@ export const APPLIANCE_KEYS: ApplianceKey[] = ['coffee', 'tv', 'dishwasher', 'te
 
 export type CustomiseConfig = {
   rooms?: { order?: string[]; hidden?: string[]; names?: Record<string, string>; icons?: Record<string, string> };
-  overview?: { order?: CardKey[]; hidden?: CardKey[] };
+  overview?: { order?: CardKey[]; hidden?: CardKey[]; sizes?: Partial<Record<CardKey, CardSize>> };
   hidden_entities?: string[];
 };
 export type Room = { id: string; name: string; icon: string };
+
+/** A card's own size on the overview: its width in columns of the page's 12, and the least height it has, in px. */
+export type CardSize = { width?: number; height?: number };
+/** The widths the buttons step through: a quarter, a third, a half, two thirds, three quarters and the whole row. */
+export const WIDTHS = [3, 4, 6, 8, 9, 12];
+export const WIDTH_MIN = 3, WIDTH_MAX = 12;
+export const HEIGHT_MIN = 160, HEIGHT_MAX = 1600, HEIGHT_STEP = 40;
+
+const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** A number written as a number or as text (`"6"`); anything else is not one. */
+const numberOf = (v: unknown) => typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+
+/**
+ * `customise.overview.sizes` as written: a card key to `{ width, height }`. Anything that isn't one is reported with
+ * its path. Heights are rounded to whole pixels.
+ */
+export function readSizes(value: unknown, path = 'customise.overview.sizes'): Partial<Record<CardKey, CardSize>> {
+  if (value == null) return {};
+  if (!isObj(value)) throw new Error(`${path} must list cards, each with a width and a height`);
+  const out: Partial<Record<CardKey, CardSize>> = {};
+  for (const [key, size] of Object.entries(value)) {
+    if (!CARD_KEYS.includes(key as CardKey)) throw new Error(`${path}.${key} is not an overview card (${CARD_KEYS.join(', ')})`);
+    if (!isObj(size)) throw new Error(`${path}.${key} must have a width, a height or both`);
+    for (const k of Object.keys(size)) if (k !== 'width' && k !== 'height') throw new Error(`${path}.${key}.${k} is not a size (width or height)`);
+    const entry: CardSize = {};
+    if (size.width != null) {
+      const w = numberOf(size.width);
+      if (typeof w !== 'number' || !Number.isInteger(w) || w < WIDTH_MIN || w > WIDTH_MAX) throw new Error(`${path}.${key}.width must be a whole number of columns, from ${WIDTH_MIN} to ${WIDTH_MAX} (the page has ${WIDTH_MAX})`);
+      entry.width = w;
+    }
+    if (size.height != null) {
+      const h = numberOf(size.height);
+      if (typeof h !== 'number' || !Number.isFinite(h) || h < HEIGHT_MIN || h > HEIGHT_MAX) throw new Error(`${path}.${key}.height must be a number of pixels, from ${HEIGHT_MIN} to ${HEIGHT_MAX}`);
+      entry.height = Math.round(h);
+    }
+    if (entry.width !== undefined || entry.height !== undefined) out[key as CardKey] = entry;
+  }
+  return out;
+}
+
+/** One step narrower (`-1`) or wider (`1`) than `columns`; `columns` itself when it is already the narrowest or widest. */
+export function stepWidth(columns: number, direction: 1 | -1): number {
+  const steps = direction > 0 ? WIDTHS : [...WIDTHS].reverse();
+  return steps.find(w => direction > 0 ? w > columns : w < columns) ?? columns;
+}
+
+/** One step taller (`1`) or shorter (`-1`) than `height`, in tens of pixels, within the limits and never below `floor`. */
+export function stepHeight(height: number, direction: 1 | -1, floor = 0): number {
+  const next = Math.round((height + direction * HEIGHT_STEP) / 10) * 10;
+  return Math.min(HEIGHT_MAX, Math.max(HEIGHT_MIN, Math.ceil(floor / 10) * 10, next));
+}
+
+/** A width in words the pill can show: `⅓` for 4 of 12 columns. */
+export const widthLabel = (columns: number) => ({ 3: '¼', 4: '⅓', 6: '½', 8: '⅔', 9: '¾', 12: 'Full' } as Record<number, string>)[columns] ?? `${columns}/12`;
 
 export function customiseRooms(rooms: Room[], c?: CustomiseConfig): { all: Room[]; visible: Room[] } {
   const r = c?.rooms;
@@ -56,9 +111,9 @@ export type Edit =
   | { kind: 'roomIcon'; id: string; icon?: string }
   | { kind: 'hide'; list: 'rooms' | 'overview' | 'entities'; id: string; hidden: boolean }
   | { kind: 'place'; card: ApplianceKey; room?: string }
-  | { kind: 'lightsGrouping'; grouping?: 'room' };
-
-const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
+  | { kind: 'lightsGrouping'; grouping?: 'room' }
+  /** A card's size: `width` / `height` set it, `null` clears it, and leaving one out leaves it as it is. */
+  | { kind: 'size'; card: CardKey; width?: number | null; height?: number | null };
 
 function prune(v: any): any {
   if (Array.isArray(v)) return v;
@@ -99,6 +154,15 @@ export function applyEdits(card: Record<string, any>, edits: Edit[]): Record<str
     } else if (e.kind === 'lightsGrouping') {
       if (e.grouping === 'room') out.lights_grouping = 'room';
       else delete out.lights_grouping;
+    } else if (e.kind === 'size') {
+      const sizes = { ...c.overview?.sizes };
+      const size: CardSize = { ...sizes[e.card] };
+      for (const key of ['width', 'height'] as const) {
+        if (e[key] === null) delete size[key];
+        else if (e[key] !== undefined) size[key] = e[key];
+      }
+      if (size.width !== undefined || size.height !== undefined) sizes[e.card] = size; else delete sizes[e.card];
+      c.overview = { ...c.overview, sizes };
     } else if (e.room) placement[e.card] = e.room;
     else delete placement[e.card];
   }
@@ -142,7 +206,7 @@ function yamlScalar(s: string): string {
 function yamlLines(v: any, indent: string): string[] {
   if (Array.isArray(v)) return v.map(x => `${indent}- ${yamlScalar(String(x))}`);
   return Object.entries(v).flatMap(([k, x]) =>
-    isObj(x) || Array.isArray(x) ? [`${indent}${k}:`, ...yamlLines(x, indent + '  ')] : [`${indent}${k}: ${yamlScalar(String(x))}`]);
+    isObj(x) || Array.isArray(x) ? [`${indent}${k}:`, ...yamlLines(x, indent + '  ')] : [`${indent}${k}: ${typeof x === 'number' ? String(x) : yamlScalar(String(x))}`]);
 }
 
 // The edited settings as YAML text, for pasting into the card's YAML.

@@ -149,6 +149,20 @@ flatwhite-coffee-card, .media-card { min-height: 380px; }
 .bento.room-page > * { grid-column: span 6; }
 .bento.room-page > .lights-section, .bento.room-page > .glances, .bento.room-page > .empty-room, .bento.room-page > :only-child { grid-column: 1 / -1; }
 .bento.room-page > .lights-section { order: 9; }
+/* A card's own size on the overview (Customise's Width and Height, or `customise.overview.sizes`). Width is columns of the
+ * page's 12; a narrower page keeps the card at least half a row wide and a phone gives it the whole row. A set height
+ * is how tall the card is (never less than its content), no longer stretched to its row, and is left out on a phone.
+ * Widths that leave gaps are filled like a reordering's. A lights section given a width lays its tiles out for it. */
+.bento[data-sized] { grid-auto-flow: dense; }
+/* Rooms fills its row and scrolls beside the weather, adding no height of its own. Widths can leave it alone in a row, where it
+ * would have none: it keeps a minimum then, and given a size of its own it is as tall as its list. */
+.bento[data-sized] > .rooms-card { min-height: max(100%, 200px); }
+.bento > .rooms-card[data-w] { height: auto; min-height: 0; }
+.bento.bento.bento > [data-w] { grid-column: span var(--w); }
+.lights-section[data-w] { container-type: inline-size; }
+@container (max-width: 1060px) { .bento.bento.bento > [data-w] { grid-column: span var(--wm); } }
+@container (max-width: 680px) { .bento.bento.bento > [data-w] { grid-column: 1 / -1; } }
+@container (min-width: 681px) { .bento.bento > [data-h] { height: auto; min-height: var(--h); align-self: start; } }
 
 /* ---------- Listening ---------- */
 .media-card { border-radius: 34px; padding: 24px; display: flex; flex-direction: column; min-width: 0; }
@@ -350,13 +364,14 @@ main > :has(+ .dock) { margin-bottom: 30px; }
 .room-edit[data-drop="after"]::after { right: -3.5px; }
 
 /* Cards while customising: the edit chrome lives in a layer over `main` (the cards are inert). Each card gets an
- * outline with a bar (grip, name, Move earlier / later, eye) and appliances a Show in room menu; the whole outline
- * drags. Hidden cards and left-out lights and speakers fade; their eyes stay clear so they can be brought back. */
+ * outline with a bar (grip, name, Move earlier / later, eye), appliances a Show in room menu and every card its
+ * Width and Height at the foot; the whole outline drags. Hidden cards and left-out lights and speakers fade; their
+ * eyes stay clear so they can be brought back. */
 .home[data-customising] main { position: relative; }
 .edit-layer { position: absolute; inset: 0; z-index: 4; pointer-events: none; -webkit-user-select: none; user-select: none; }
 .card-edit, .entity-edit { position: absolute; box-sizing: border-box; }
 .card-edit { pointer-events: auto; cursor: grab; border-radius: 30px; box-shadow: inset 0 0 0 2px var(--focus); display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 8px; }
-.card-edit-bar, .card-room { display: flex; align-items: center; gap: 4px; padding: 4px 4px 4px 10px; border-radius: 999px; background: var(--glass-strong); -webkit-backdrop-filter: blur(30px) saturate(160%); backdrop-filter: blur(30px) saturate(160%); box-shadow: inset 0 0 0 1px var(--rim-low), 0 8px 20px -10px var(--drop); }
+.card-edit-bar, .card-room, .card-size { display: flex; align-items: center; gap: 4px; padding: 4px 4px 4px 10px; border-radius: 999px; background: var(--glass-strong); -webkit-backdrop-filter: blur(30px) saturate(160%); backdrop-filter: blur(30px) saturate(160%); box-shadow: inset 0 0 0 1px var(--rim-low), 0 8px 20px -10px var(--drop); }
 .card-grip { display: grid; place-items: center; color: var(--muted); }
 .card-grip ha-icon, .card-tool ha-icon { --mdc-icon-size: 20px; }
 .card-edit-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -365,6 +380,13 @@ main > :has(+ .dock) { margin-bottom: 30px; }
 .card-tool:disabled { opacity: .35; }
 @media (hover: hover) { .card-tool:hover:not(:disabled) { background: var(--well-hover); } }
 .card-room { align-self: flex-start; max-width: 100%; cursor: default; font-size: 13px; font-weight: 600; color: var(--muted); }
+/* Width and Height: two steppers (each a pair of the round tools around its value), at the foot of the card so the top of it
+ * stays readable, wrapping on a narrow card. */
+.card-size { align-self: flex-start; flex-wrap: wrap; max-width: 100%; margin-top: auto; gap: 0 10px; padding: 0 8px 0 4px; border-radius: 22px; cursor: default; font-size: 13px; font-weight: 700; }
+.size-group { display: flex; align-items: center; gap: 2px; }
+.size-group ha-icon { --mdc-icon-size: 18px; margin: 0 2px 0 6px; color: var(--muted); }
+.size-value { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.size-value.custom { color: var(--fg); }
 .card-room select { min-height: 32px; max-width: 100%; min-width: 0; border: 0; border-radius: 999px; padding: 0 10px; background: var(--well); color: var(--fg); font: inherit; font-size: 14px; }
 .card-edit.hidden-card { box-shadow: inset 0 0 0 2px var(--rim-low); }
 .card-edit.hidden-card .card-edit-name { color: var(--muted); }

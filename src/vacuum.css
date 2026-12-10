@@ -102,7 +102,7 @@ h3 { margin: 0; font-size: 14px; font-weight: 650; }
 .room.here { border-color: var(--active); }
 .room ha-icon { --mdc-icon-size: 16px; }
 
-/* Many rooms are chosen in a sheet: a field that says what is picked, and the rooms in a dialog. */
+/* Many rooms are folded behind a toggle that says what is picked: tap it to show the rooms, tap again to hide them. */
 .rooms-open {
   -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; text-align: left;
   border: 0; border-radius: 16px; padding: 10px 12px; color: var(--fg); background: var(--well); box-shadow: inset 0 0 0 1px var(--rim-low);
@@ -113,23 +113,8 @@ h3 { margin: 0; font-size: 14px; font-weight: 650; }
 .rooms-open:active:not(:disabled) { transform: scale(.98); }
 .rooms-open ha-icon { flex: none; --mdc-icon-size: 18px; color: var(--muted); }
 .rooms-open-text { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sheet {
-  width: min(460px, calc(100vw - 32px)); max-height: min(640px, calc(100dvh - 32px)); padding: 20px; border: 0; border-radius: 28px; color: var(--fg);
-  background: var(--glass-strong); -webkit-backdrop-filter: blur(40px) saturate(160%); backdrop-filter: blur(40px) saturate(160%);
-  box-shadow: inset 0 0 0 1px var(--rim-low), 0 30px 80px -20px var(--drop);
-}
-.sheet[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 14px; }
-.sheet::backdrop { background: rgba(0, 0, 0, .35); }
-.sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.sheet h3 { font-size: 18px; letter-spacing: -.01em; }
-.sheet .icon-button { flex: none; width: 36px; height: 36px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
-.sheet-body { min-height: 0; overflow: auto; margin: -3px; padding: 3px; }
-.sheet-foot { display: flex; align-items: center; gap: 8px; }
-.sheet-count { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
-.sheet-clear, .sheet-done { border: 0; border-radius: 14px; padding: 10px 16px; font-size: 14px; font-weight: 650; }
-.sheet-clear { background: var(--well); color: var(--fg); }
-.sheet-clear[hidden] { display: none; }
-.sheet-done { background: var(--primary); color: var(--primary-fg); }
+.rooms-open.open ha-icon:last-child { transform: rotate(180deg); }
+@media (prefers-reduced-motion: no-preference) { .rooms-open ha-icon:last-child { transition: transform .25s ease; } }
 
 .modes { display: flex; gap: 6px; background: var(--well); border-radius: 14px; padding: 4px; }
 .modes[hidden] { display: none; }

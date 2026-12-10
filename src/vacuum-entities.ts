@@ -28,10 +28,11 @@ export interface VacuumConfig {
   /** How to clean just the picked rooms, for integrations Flatwhite doesn't know. */
   clean_rooms?: ServiceCall;
   /**
-   * Rooms picked from a list (rather than on the map): `list` keeps them under the map, `popup` opens them in a sheet so the card
-   * stays small, and `auto` (the default) lists a few and uses the sheet for many.
+   * Rooms picked from a list (rather than on the map): `list` keeps them under the map, `menu` folds them behind a toggle ("Choose rooms to
+   * clean": tap it to show them, tap again to hide them) so the card stays small, and `auto` (the default) lists a few and folds many.
+   * `popup`, from an earlier version, means `menu`.
    */
-  rooms_view?: 'auto' | 'popup' | 'list';
+  rooms_view?: 'auto' | 'menu' | 'list';
   entities?: EntityMap<VacuumKey>;
 }
 
@@ -65,8 +66,10 @@ export function readVacuum(value: unknown, path = 'vacuum', partial = false): Va
     });
   }
   if (v.rooms_view != null) {
-    if (v.rooms_view !== 'auto' && v.rooms_view !== 'popup' && v.rooms_view !== 'list') throw new Error(`${at('rooms_view')} must be auto, popup or list`);
-    out.rooms_view = v.rooms_view;
+    // `popup` is what `menu` was called while the rooms opened in a dialog.
+    const view = v.rooms_view === 'popup' ? 'menu' : v.rooms_view;
+    if (view !== 'auto' && view !== 'menu' && view !== 'list') throw new Error(`${at('rooms_view')} must be auto, menu or list`);
+    out.rooms_view = view;
   }
   if (v.clean_rooms != null) {
     const call = v.clean_rooms as Record<string, unknown> | null;

@@ -413,7 +413,7 @@ vacuum:
   clean_rooms:                            # how to clean just the picked rooms
     service: vacuum.send_command
     data: { command: app_segment_clean, params: [{ segments: "{rooms}" }] }
-  rooms_view: auto                        # auto (default), popup or list: how the rooms are picked from a list
+  rooms_view: auto                        # auto (default), menu or list: how the rooms are picked from a list
   entities:
     battery: sensor.roborock_s7_battery
     error: sensor.roborock_s7_vacuum_error
@@ -423,7 +423,7 @@ vacuum:
 
 **Rooms.** On a Dreame the map says where each room is, so you tap the room on the map. Most integrations don't, so the rooms are a list under the map. Roborock's rooms are read from the integration (`roborock.get_maps`, for the floor it is on). Rooms you write under `rooms:` replace those, which is also how any other integration gets rooms; the `id` is whatever its clean service expects, a number or text.
 
-**A long list of rooms** would stretch the card, so with more than six the list becomes a field ("Choose rooms to clean") that opens the rooms in a popup. The field then says which rooms are picked, with a Clear button beside it. `rooms_view` decides: `auto` (the default) lists up to six rooms and uses the popup for more, `popup` always uses the popup, and `list` always lists them under the map.
+**A long list of rooms** would stretch the card, so with more than six the list is folded behind a toggle ("Choose rooms to clean"): tap it to show the rooms, tap it again to hide them. The toggle also says which rooms are picked, with a Clear button beside it, so a folded list still tells, and starting a clean folds it away again. `rooms_view` decides: `auto` (the default) lists up to six rooms and folds more, `menu` always folds them, and `list` always lists them under the map (`popup`, from an earlier version, still works and means `menu`).
 
 **Cleaning the picked rooms** works on its own for Dreame (`dreame_vacuum.vacuum_clean_segment`), Roborock (`roborock.vacuum_clean_segment` with the custom integration, else the `app_segment_clean` command) and Xiaomi Miio (`xiaomi_miio.vacuum_clean_segment`; its map comes from a map entity of your own, set as `map:`). For another integration, write `clean_rooms`: a `service` and its `data`. In the data, `"{rooms}"` stands for the list of picked room ids and `"{entity_id}"` for the vacuum; a service of the `vacuum` domain or of the vacuum's own integration also gets the vacuum as its target if you leave it out, and anything else (MQTT, a script) is sent exactly what you wrote. Without `clean_rooms`, on an integration Flatwhite doesn't know, rooms aren't offered: nothing is shown that couldn't work.
 

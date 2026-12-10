@@ -495,8 +495,26 @@ describe('Appliance cards: an identical update changes no DOM node', async () =>
 });
 
 describe('bindPhoto', async () => {
-  const { bindFirstPhoto, bindPhoto } = await import('../src/photos');
+  const { bindFirstPhoto, bindPhoto, pictureKey } = await import('../src/photos');
   const remember = (ratios: Record<string, number>) => localStorage.setItem('flatwhite-photo-ratios', JSON.stringify(ratios));
+  test('an entity picture under a new access token is the same picture: nothing reloads, nothing flashes', () => {
+    expect(pictureKey('/api/image_proxy/image.x?token=abc')).toBe('/api/image_proxy/image.x');
+    expect(pictureKey('/api/image_proxy/image.x?token=abc&v=1')).toBe('/api/image_proxy/image.x?v=1');
+    expect(pictureKey('/api/image_proxy/image.x?v=1&token=abc')).toBe('/api/image_proxy/image.x?v=1');
+    expect(pictureKey('/local/flatwhite-home/photos/car.webp')).toBe('/local/flatwhite-home/photos/car.webp');
+    remember({ '/api/image_proxy/image.x?v=1': 2 });
+    const img = document.createElement('img'), fallback = document.createElement('span');
+    bindPhoto(img, '/api/image_proxy/image.x?token=a&v=1', fallback);
+    expect(img.hidden).toBe(false);
+    expect(img.getAttribute('src')).toBe('/api/image_proxy/image.x?token=a&v=1');
+    bindPhoto(img, '/api/image_proxy/image.x?token=b&v=1', fallback);
+    expect(img.getAttribute('src')).toBe('/api/image_proxy/image.x?token=a&v=1');
+    expect(img.hidden).toBe(false);
+    expect(fallback.hidden).toBe(true);
+    // A changed picture (here, the entity's state) is a different one.
+    bindPhoto(img, '/api/image_proxy/image.x?token=c&v=2', fallback);
+    expect(img.dataset.photo).toBe('/api/image_proxy/image.x?v=2');
+  });
   test('tries model photos first and ignores results from an older binding', async () => {
     const original = globalThis.Image;
     const pending = new Map<string, Probe>();

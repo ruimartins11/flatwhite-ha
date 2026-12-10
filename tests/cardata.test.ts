@@ -25,7 +25,7 @@ function bmw(over: Record<string, string> = {}, device: Record<string, unknown> 
     ['sensor.ix1_charging_ev_connector_state', 'CONNECTED'],
     ['sensor.ix1_doors_lock', 'LOCKED'],
     ['binary_sensor.ix1_vehicle_motion_state', 'off'],
-    ['device_tracker.ix1', 'home'],
+    ['device_tracker.ix1_location', 'home'],
     ['sensor.ix1_battery_ev_target_state_of_charge', '80', { unit_of_measurement: '%' }],
     ['sensor.ix1_battery_ev_charging_power', '0', { unit_of_measurement: 'W' }],
   ];
@@ -43,7 +43,7 @@ function bmw(over: Record<string, string> = {}, device: Record<string, unknown> 
           vin: 'WBY1Z81060V123456', device_id: 'bmw1', name: 'iX1', entities: {
             soc: 'sensor.ix1_battery_hv_state_of_charge', range_total: 'sensor.ix1_range_total_range_last_sent', charging_state: 'sensor.ix1_charging_ev_charging_state',
             connector_state: 'sensor.ix1_charging_ev_connector_state', doors_lock: 'sensor.ix1_doors_lock', motion_state: 'binary_sensor.ix1_vehicle_motion_state',
-            device_tracker: 'device_tracker.ix1', mileage: 'sensor.ix1_vehicle_mileage',
+            device_tracker: 'device_tracker.ix1_location', mileage: 'sensor.ix1_vehicle_mileage',
           },
         }],
       };
@@ -114,6 +114,32 @@ describe('BMW CarData', () => {
     await settle();
     expect(toBmw(off.asked)).toEqual([]);
   });
+  test('the car\'s own picture is shown as a cut-out, and a new access token on its URL is the same picture', () => {
+    const { hass } = bmw();
+    const picture = (token: string, state: string) => ({ ...ent('image.ix1_vehicle_image', state, { entity_picture: `/api/image_proxy/image.ix1_vehicle_image?token=${token}` }) });
+    const first = '2026-12-10T10:00:00+00:00', second = '2026-12-11T10:00:00+00:00';
+    hass.states['image.ix1_vehicle_image'] = picture('a', first);
+    // A picture that loaded here before is shown at once, so the card can't change height when it arrives.
+    localStorage.setItem('flatwhite-photo-ratios', JSON.stringify({ [`/api/image_proxy/image.ix1_vehicle_image?v=${encodeURIComponent(first)}`]: 2 }));
+    const card = home({ car: { entities: { level: 'sensor.ix1_battery_hv_state_of_charge', image: 'image.ix1_vehicle_image' } } }, hass);
+    const root = car(card).shadowRoot as ShadowRoot;
+    const img = root.querySelector('.car img') as HTMLImageElement;
+    expect(img.getAttribute('src')).toBe(`/api/image_proxy/image.ix1_vehicle_image?token=a&v=${encodeURIComponent(first)}`);
+    expect(root.querySelector('.car')!.classList.contains('photo')).toBe(false);
+    // The token rotates every few minutes: still the same picture, nothing reloads.
+    card.hass = { ...hass, states: { ...hass.states, 'image.ix1_vehicle_image': picture('b', first) } };
+    expect(img.getAttribute('src')).toContain('token=a');
+    expect(img.dataset.photo).toBe(`/api/image_proxy/image.ix1_vehicle_image?v=${encodeURIComponent(first)}`);
+    // A new picture (the entity's state changed) is loaded.
+    card.hass = { ...hass, states: { ...hass.states, 'image.ix1_vehicle_image': picture('c', second) } };
+    expect(img.dataset.photo).toBe(`/api/image_proxy/image.ix1_vehicle_image?v=${encodeURIComponent(second)}`);
+    // The photo option still wins.
+    const own = bmw();
+    own.hass.states['image.ix1_vehicle_image'] = picture('a', first);
+    document.body.replaceChildren();
+    const mine = home({ car: { photo: '/local/ix1.webp', entities: { level: 'sensor.ix1_battery_hv_state_of_charge', image: 'image.ix1_vehicle_image' } } }, own.hass);
+    expect(((car(mine).shadowRoot as ShadowRoot).querySelector('.car img') as HTMLImageElement).dataset.photo).toBe('/local/ix1.webp');
+  });
   test('a plug-in hybrid (a 320e) shows its electric range beside the battery, not the total with the fuel', async () => {
     const { hass } = bmw();
     for (const [id, state] of [['sensor.ix1_range_ev_remaining_range', '41'], ['sensor.ix1_range_fuel_tank', '571']]) {
@@ -179,7 +205,7 @@ describe('Reading the integration\'s list', () => {
         entities: {
           level: 'sensor.ix1_battery_hv_state_of_charge', range: 'sensor.ix1_range_ev_remaining_range', limit: 'sensor.ix1_battery_ev_target_state_of_charge',
           charging: 'sensor.ix1_charging_ev_charging_state', plugged: 'sensor.ix1_charging_ev_connector_state', power: 'sensor.ix1_battery_ev_charging_power',
-          doors: 'sensor.ix1_doors_lock', moving: 'binary_sensor.ix1_vehicle_motion_state', location: 'device_tracker.ix1',
+          doors: 'sensor.ix1_doors_lock', moving: 'binary_sensor.ix1_vehicle_motion_state', location: 'device_tracker.ix1_location',
         },
       },
     }, hass);
@@ -187,12 +213,12 @@ describe('Reading the integration\'s list', () => {
     expect([text(root, '.level'), text(root, '.range'), text(root, '.charge'), text(root, '.status')]).toEqual(['64', '280 km', 'Plugged in, not charging · limit 80%', 'Parked · Locked']);
   });
   const { hass } = bmw();
-  const listed = { vin: 'V', device_id: 'bmw1', name: 'iX1', entities: { soc: 'sensor.ix1_battery_hv_state_of_charge', range_total: 'sensor.r', range_electric: 'sensor.e', charging_state: 'sensor.c', connector_state: 'sensor.p', doors_lock: 'sensor.d', motion_state: 'binary_sensor.m', device_tracker: 'device_tracker.t' } };
+  const listed = { vin: 'V', device_id: 'bmw1', name: 'iX1', entities: { soc: 'sensor.ix1_battery_hv_state_of_charge', range_total: 'sensor.r', range_electric: 'sensor.e', charging_state: 'sensor.c', connector_state: 'sensor.p', doors_lock: 'sensor.d', motion_state: 'binary_sensor.m', device_tracker: 'device_tracker.t', image: 'image.i' } };
   test('each role is a key of the car card, and the target charge and charging power are found on the same device', () => {
     expect(cardataCar(listed, hass)).toEqual({
       make: 'generic', device: 'bmw1', name: 'iX1',
       entities: {
-        level: 'sensor.ix1_battery_hv_state_of_charge', range: 'sensor.e', charging: 'sensor.c', plugged: 'sensor.p', doors: 'sensor.d', moving: 'binary_sensor.m', location: 'device_tracker.t',
+        level: 'sensor.ix1_battery_hv_state_of_charge', range: 'sensor.e', charging: 'sensor.c', plugged: 'sensor.p', doors: 'sensor.d', moving: 'binary_sensor.m', location: 'device_tracker.t', image: 'image.i',
         limit: 'sensor.ix1_battery_ev_target_state_of_charge', power: 'sensor.ix1_battery_ev_charging_power',
       },
     });

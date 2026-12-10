@@ -338,6 +338,7 @@ Only `level` or `range` is required. **What an entity is decides what a tap does
 | `status` | binary sensor, on = awake | "Awake" / "Asleep" |
 | `moving`, `engine` | binary sensors | "Driving", "Engine on" or "Parked" |
 | `location` | device tracker | Home / Away, and its picture if it has one |
+| `image` | image entity | A picture of the car, shown like the `photo:` option (which wins when both are set) |
 | `cabin`, `outside` | sensors | Temperatures |
 | `lock_btn`, `unlock_btn`, `precond_start`, `precond_stop`, `charge_start`, `charge_stop`, `limit_on_btn`, `limit_off_btn` | buttons | For cars that lock, heat or charge with separate buttons instead of one entity. The state still comes from `lock` / `doors`, `climate` / `precond`, `charging` and `limit_on`. |
 | `precond`, `limit_on` | binary sensors | The state of those button-driven functions |
@@ -356,7 +357,7 @@ A car you describe is shown on the room page of the area its battery entity is i
 
 ### BMW CarData
 
-With the [BMW CarData](https://github.com/kvanbiesen/bmw-cardata-ha) integration the car appears on its own: Flatwhite asks the integration which of its entities is which (the same list its own card uses), so nothing needs to be written. The card shows the battery, range, charging (with the target charge and power), the cable, the doors, whether the car is moving and where it is. BMW's CarData is read-only, so there are no buttons.
+With the [BMW CarData](https://github.com/kvanbiesen/bmw-cardata-ha) integration the car appears on its own: Flatwhite asks the integration which of its entities is which (the same list its own card uses), so nothing needs to be written. The card shows the battery, range, charging (with the target charge and power), the cable, the doors, whether the car is moving, where it is and the picture BMW has of your car. BMW's CarData is read-only, so there are no buttons.
 
 If it doesn't appear (an older version of the integration without that list, or a car that hasn't reported its battery yet), map the entities yourself. The entity names start with your car's name and follow BMW's own titles; in **Developer tools → States**, search for `Battery HV State Of Charge` to see yours:
 
@@ -371,7 +372,8 @@ car:
     power: sensor.ix1_battery_ev_charging_power
     doors: sensor.ix1_doors_lock
     moving: binary_sensor.ix1_vehicle_motion_state
-    location: device_tracker.ix1
+    location: device_tracker.ix1_location
+    image: image.ix1_vehicle_image
 ```
 
 `doors` (rather than `lock`) because the doors are a reading, not something to press. The range is the electric one, to go with the battery arc: a plug-in hybrid's `Range Total range (last sent)` adds the fuel, and a car that only sends that total shows it instead. A car with a Neue Klasse battery sends its level as `Battery EV State Of Charge` instead.

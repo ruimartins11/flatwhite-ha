@@ -21,6 +21,13 @@ export function photo(file: string) {
 }
 
 const probes = new Map<string, Promise<boolean>>();
+/**
+ * A picture's identity: its URL without the access token Home Assistant puts on an entity picture. The token changes
+ * every few minutes and the picture does not, so a token must not make it a different picture to load, remember or show again.
+ */
+export function pictureKey(url: string) {
+  return url.replace(/([?&])token=[^&#]*&?/, '$1').replace(/[?&]$/, '');
+}
 /** Width / height of each photo that loaded, remembered across visits so its box can be reserved before it loads. */
 const RATIOS_KEY = 'flatwhite-photo-ratios';
 function knownRatios(): Record<string, number> {
@@ -39,7 +46,7 @@ export function hasPhoto(url: string) {
   if (!probe) {
     probe = new Promise((resolve) => {
       const img = new Image();
-      img.onload = () => { if (img.naturalWidth && img.naturalHeight) rememberRatio(url, img.naturalWidth / img.naturalHeight); resolve(true); };
+      img.onload = () => { if (img.naturalWidth && img.naturalHeight) rememberRatio(pictureKey(url), img.naturalWidth / img.naturalHeight); resolve(true); };
       img.onerror = () => resolve(false);
       img.src = url;
     });
@@ -50,7 +57,7 @@ export function hasPhoto(url: string) {
 
 /** The width / height of a photo that loaded here before, if any. */
 export function knownRatio(url: string): number | undefined {
-  const r = knownRatios()[url];
+  const r = knownRatios()[pictureKey(url)];
   return r > 0 ? r : undefined;
 }
 
@@ -70,14 +77,16 @@ export function reserveBox(img: HTMLImageElement, ratio: number) {
  * arrival can't change the card's height (the first load ever still can).
  */
 export function bindPhoto(img: HTMLImageElement, url: string, fallback?: HTMLElement) {
-  if (img.dataset.photo === url) return;
-  img.dataset.photo = url;
+  // The same picture under a new access token is still the picture on show: nothing to reload, and no flash of the fallback.
+  const key = pictureKey(url);
+  if (img.dataset.photo === key) return;
+  img.dataset.photo = key;
   const ratio = knownRatio(url);
   img.hidden = !ratio;
   if (fallback) fallback.hidden = !!ratio;
   if (ratio) { reserveBox(img, ratio); img.src = url; }
   void hasPhoto(url).then((ok) => {
-    if (img.dataset.photo !== url) return;
+    if (img.dataset.photo !== key) return;
     img.hidden = !ok;
     if (fallback) fallback.hidden = ok;
     if (!ok) { img.style.removeProperty('aspect-ratio'); img.removeAttribute('src'); }

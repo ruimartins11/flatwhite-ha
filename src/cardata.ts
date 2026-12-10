@@ -55,7 +55,7 @@ export function cardataCar(vehicle: CardataVehicle, hass: Hass): TeslaConfig | u
   const own = (suffix: string) => Object.entries(hass.entities || {}).find(([id, entry]) => entry?.platform === 'cardata' && entry.device_id === vehicle.device_id && id.endsWith(suffix))?.[0];
   const all: Partial<Record<CarKey, string | undefined>> = {
     level: listed.soc, range: listed.range_electric || listed.range_total, charging: listed.charging_state, plugged: listed.connector_state,
-    doors: listed.doors_lock, moving: listed.motion_state, location: listed.device_tracker,
+    doors: listed.doors_lock, moving: listed.motion_state, location: listed.device_tracker, image: listed.image,
     limit: own('_battery_ev_target_state_of_charge'), power: own('_battery_ev_charging_power'),
   };
   const entities = Object.fromEntries(Object.entries(all).filter(([, id]) => !!id)) as Partial<Record<CarKey, string>>;

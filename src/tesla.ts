@@ -22,7 +22,7 @@ import { photo as photoUrl, bindPhoto } from './photos';
  */
 export const CAR_KEYS = [
   'level', 'range', 'limit', 'limit_on', 'charging', 'plugged', 'power', 'full',
-  'status', 'moving', 'engine', 'lock', 'doors', 'sentry', 'location', 'climate', 'precond',
+  'status', 'moving', 'engine', 'lock', 'doors', 'sentry', 'location', 'image', 'climate', 'precond',
   'port', 'frunk', 'trunk', 'flash', 'horn', 'wake', 'charge', 'cabin', 'outside',
   'lock_btn', 'unlock_btn', 'precond_start', 'precond_stop', 'charge_start', 'charge_stop', 'limit_on_btn', 'limit_off_btn',
 ] as const;
@@ -549,10 +549,15 @@ export class FlatwhiteTeslaCard extends HTMLElement {
     setText(n.where, where === 'home' ? 'Home' : where === 'not_home' ? 'Away' : where ? where.replace(/_/g, ' ') : '');
     n.where.hidden = !where || where === 'unknown' || where === 'unavailable';
 
-    // The `photo` option wins. Otherwise Stellantis serves a picture of the actual car on its tracker, and a Tesla uses the bundled photo.
+    // The `photo` option wins, then the picture an `image` entity serves (BMW CarData's is a cut-out render of the car, like the bundled photo).
+    // Otherwise Stellantis serves a picture of the actual car on its tracker, and a Tesla uses the bundled photo.
     // A tracker's picture is a photo with its own background, so it gets a rounded frame instead of the cut-out's shadow.
     // Without any, other cars show the drawn car: car.webp is the household's own (often a different) car.
-    const chosen = this.config.photo ? (/[/:]/.test(this.config.photo) ? this.config.photo : photoUrl(this.config.photo)) : '';
+    const served = this.data.states[this.eid('image')];
+    const servedPicture = served?.attributes.entity_picture;
+    // The entity's own state (when the picture last changed) rides along so a new picture is fetched; the access token in the URL does not count (see `pictureKey`).
+    const serving = typeof servedPicture === 'string' && servedPicture ? `${servedPicture}${servedPicture.includes('?') ? '&' : '?'}v=${encodeURIComponent(served!.state)}` : '';
+    const chosen = this.config.photo ? (/[/:]/.test(this.config.photo) ? this.config.photo : photoUrl(this.config.photo)) : serving;
     const picture = make !== 'tesla' ? tracker?.attributes.entity_picture : undefined;
     const ownPicture = !chosen && typeof picture === 'string' && !!picture;
     n.car.classList.toggle('photo', ownPicture);

@@ -259,6 +259,81 @@ describe('Robot vacuum card with a Roborock', () => {
   });
 });
 
+describe('Many rooms: a sheet instead of a long list', () => {
+  const many = (n: number) => Array.from({ length: n }, (_, i) => ({ id: 16 + i, name: `Room ${i + 1}` }));
+  const entity = 'vacuum.roborock_s7';
+  test('up to six rooms stay listed under the map, more are chosen in a sheet', () => {
+    const { hass } = roborock();
+    const six = mount({ entity, rooms: many(6) }, hass).root;
+    expect((six.querySelector('.rooms-open') as HTMLElement).hidden).toBe(true);
+    expect(six.querySelector('.rooms-box > .rooms')).not.toBeNull();
+    expect((six.querySelector('.hint') as HTMLElement).hidden).toBe(false);
+    const seven = mount({ entity, rooms: many(7) }, hass).root;
+    expect((seven.querySelector('.rooms-open') as HTMLElement).hidden).toBe(false);
+    expect(seven.querySelector('.rooms-box > .rooms')).toBeNull();
+    expect(seven.querySelector('.sheet-body > .rooms')).not.toBeNull();
+    expect((seven.querySelector('.hint') as HTMLElement).hidden).toBe(true);
+  });
+  test('the field says what is picked, the sheet opens and closes, and cleaning works as before', async () => {
+    const { hass, calls } = roborock();
+    const { root } = mount({ entity, rooms: many(10) }, hass);
+    const sheet = root.querySelector('dialog') as HTMLDialogElement;
+    expect(text(root, '.rooms-open-text')).toBe('Choose rooms to clean');
+    expect(text(root, '.sheet-count')).toBe('None selected');
+    expect((root.querySelector('.sheet-clear') as HTMLElement).hidden).toBe(true);
+    expect(sheet.open).toBe(false);
+    (root.querySelector('.rooms-open') as HTMLButtonElement).click();
+    expect(sheet.open).toBe(true);
+    const chips = [...sheet.querySelectorAll<HTMLButtonElement>('.room')];
+    expect(chips.length).toBe(10);
+    chips[1].click(); chips[8].click();
+    expect(text(root, '.rooms-open-text')).toBe('Room 2, Room 9');
+    expect(text(root, '.hint')).toBe('Room 2, Room 9');
+    expect(text(root, '.sheet-count')).toBe('2 selected');
+    expect(text(root, '.primary')).toBe('Clean 2 rooms');
+    // Clear, from the sheet.
+    (root.querySelector('.sheet-clear') as HTMLButtonElement).click();
+    expect(text(root, '.rooms-open-text')).toBe('Choose rooms to clean');
+    chips[1].click(); chips[8].click();
+    (root.querySelector('.sheet-done') as HTMLButtonElement).click();
+    expect(sheet.open).toBe(false);
+    (root.querySelector('.primary') as HTMLButtonElement).click();
+    await settle();
+    expect(calls).toEqual([['vacuum', 'send_command', { entity_id: entity, command: 'app_segment_clean', params: [{ segments: [17, 24] }] }]]);
+    // The choice is spent once the clean starts.
+    expect(text(root, '.rooms-open-text')).toBe('Choose rooms to clean');
+    expect(root.querySelectorAll('.room.selected').length).toBe(0);
+  });
+  test('rooms_view chooses the way: list keeps a long list, popup puts even a short one in the sheet', () => {
+    const { hass } = roborock();
+    const list = mount({ entity, rooms: many(12), rooms_view: 'list' }, hass).root;
+    expect((list.querySelector('.rooms-open') as HTMLElement).hidden).toBe(true);
+    expect(list.querySelector('.rooms-box > .rooms')).not.toBeNull();
+    const popup = mount({ entity, rooms: many(2), rooms_view: 'popup' }, hass).root;
+    expect((popup.querySelector('.rooms-open') as HTMLElement).hidden).toBe(false);
+    expect(popup.querySelector('.sheet-body > .rooms')).not.toBeNull();
+    expect(() => readVacuum({ entity, rooms_view: 'sideways' })).toThrow('vacuum.rooms_view must be auto, popup or list');
+    expect(readVacuum({ entity, rooms_view: 'popup' }).rooms_view).toBe('popup');
+  });
+  test('the field is locked while the robot cleans, and a sheet left open closes once the list is short again', () => {
+    const { hass } = roborock();
+    const { card, root } = mount({ entity, rooms: many(10) }, hass);
+    const field = root.querySelector('.rooms-open') as HTMLButtonElement;
+    expect(field.disabled).toBe(false);
+    card.hass = { ...hass, states: { ...hass.states, [entity]: ent(entity, 'cleaning', hass.states[entity].attributes) } };
+    expect(field.disabled).toBe(true);
+    card.hass = hass;
+    expect(field.disabled).toBe(false);
+    const sheet = root.querySelector('dialog') as HTMLDialogElement;
+    field.click();
+    expect(sheet.open).toBe(true);
+    card.setConfig({ entity, rooms: many(3) });
+    expect(sheet.open).toBe(false);
+    expect(root.querySelector('.rooms-box > .rooms')).not.toBeNull();
+    expect(field.hidden).toBe(true);
+  });
+});
+
 describe('Robot vacuum card with an integration it does not know', () => {
   const unknown = () => {
     const fixture = roborock({ platform: 'valetudo' });

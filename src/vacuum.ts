@@ -1,4 +1,4 @@
-import { el, icon, connected, emitError, readable, setChildren, setText, type Hass, type Entity } from './types';
+import { el, icon, button, connected, emitError, readable, setChildren, setText, type Hass, type Entity } from './types';
 import css from './vacuum.css' with { type: 'text' };
 import glass from './glass.css' with { type: 'text' };
 import { photo as photoUrl, bindPhoto } from './photos';
@@ -34,6 +34,9 @@ const MODES: { value: string; names: string[]; label: string; glyph: string }[] 
 ];
 /** The option of this vacuum's select that a mode stands for, if it has one. */
 const optionOf = (mode: (typeof MODES)[number], options: string[]) => mode.names.find((name) => options.includes(name));
+
+/** Rooms up to this many are listed under the map; more are chosen in a sheet (`rooms_view: auto`). */
+const ROOMS_LISTED_MAX = 6;
 
 const STATUS: Record<string, string> = {
   docked: 'Docked', cleaning: 'Cleaning', paused: 'Paused', returning: 'Heading home',
@@ -135,10 +138,19 @@ export class FlatwhiteVacuumCard extends HTMLElement {
 
     const roomsHead = el('div', 'rooms-head');
     this.nodes.roomsHint = el('span', 'hint');
+    // With many rooms a list would stretch the card, so they are chosen in a sheet that this field opens. It says what is picked.
+    const opener = el('button', 'rooms-open');
+    opener.type = 'button';
+    opener.setAttribute('aria-haspopup', 'dialog');
+    opener.hidden = true;
+    this.nodes.openerText = el('span', 'rooms-open-text');
+    opener.append(icon('mdi:floor-plan'), this.nodes.openerText, icon('mdi:chevron-down'));
+    opener.addEventListener('click', () => this.openRooms());
+    this.nodes.opener = opener;
     this.nodes.clear = el('button', 'clear', 'Clear');
     (this.nodes.clear as HTMLButtonElement).type = 'button';
     this.nodes.clear.addEventListener('click', () => { this.selected.clear(); this.update(); });
-    roomsHead.append(this.nodes.roomsHint, this.nodes.clear);
+    roomsHead.append(this.nodes.roomsHint, opener, this.nodes.clear);
     // Rooms the map has no geometry for (most integrations) are picked from a list instead of on the map.
     this.nodes.chips = el('div', 'rooms');
     this.nodes.chips.setAttribute('role', 'group');
@@ -146,6 +158,7 @@ export class FlatwhiteVacuumCard extends HTMLElement {
     this.nodes.chips.hidden = true;
     const roomsBox = el('div', 'rooms-box');
     roomsBox.append(roomsHead, this.nodes.chips);
+    this.nodes.roomsBox = roomsBox;
 
     const modes = el('div', 'modes');
     modes.setAttribute('role', 'radiogroup');
@@ -191,9 +204,43 @@ export class FlatwhiteVacuumCard extends HTMLElement {
     this.nodes.error.setAttribute('role', 'alert');
     this.nodes.error.hidden = true;
 
-    card.append(head, map, roomsBox, modes, settings, actions, this.nodes.error);
+    card.append(head, map, roomsBox, modes, settings, actions, this.nodes.error, this.buildSheet());
     this.root.replaceChildren(style, card);
     this.applyAppearance();
+  }
+
+  /** The sheet that many rooms are chosen in. The list of rooms moves in here when it is needed (see `renderRooms`), so one set of buttons serves both places. */
+  private buildSheet() {
+    const sheet = el('dialog', 'sheet');
+    sheet.setAttribute('aria-label', 'Rooms to clean');
+    const head = el('div', 'sheet-head');
+    head.append(el('h3', '', 'Rooms to clean'), button('Close', 'mdi:close', () => sheet.close()));
+    this.nodes.sheetBody = el('div', 'sheet-body');
+    const foot = el('div', 'sheet-foot');
+    this.nodes.sheetCount = el('span', 'sheet-count');
+    this.nodes.sheetClear = el('button', 'sheet-clear', 'Clear');
+    (this.nodes.sheetClear as HTMLButtonElement).type = 'button';
+    this.nodes.sheetClear.addEventListener('click', () => { this.selected.clear(); this.update(); });
+    const done = el('button', 'sheet-done', 'Done');
+    done.type = 'button';
+    done.addEventListener('click', () => sheet.close());
+    foot.append(this.nodes.sheetCount, this.nodes.sheetClear, done);
+    // A tap outside closes it. The backdrop reports the dialog itself as the target, so the position tells it from a tap on the sheet's own padding.
+    sheet.addEventListener('click', (e) => {
+      if (e.target !== sheet) return;
+      const r = sheet.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) sheet.close();
+    });
+    sheet.append(head, this.nodes.sheetBody, foot);
+    this.nodes.sheet = sheet;
+    return sheet;
+  }
+
+  private openRooms() {
+    const sheet = this.nodes.sheet as HTMLDialogElement;
+    if (sheet.open) return;
+    // Without dialog support (an old browser) the sheet just opens in place.
+    if (typeof sheet.showModal === 'function') sheet.showModal(); else sheet.setAttribute('open', '');
   }
 
   private async call(domain: string, service: string, data: Record<string, unknown>, done?: () => void) {
@@ -358,6 +405,16 @@ export class FlatwhiteVacuumCard extends HTMLElement {
       this.nodes.chips.replaceChildren(...this.roomChips.map((c) => c.button));
     }
     this.nodes.chips.hidden = !chips.length;
+    // A few rooms fit under the map; many would stretch the card, so they are chosen in a sheet instead.
+    const view = this.config.rooms_view ?? 'auto';
+    const popup = chips.length > 0 && (view === 'popup' || (view === 'auto' && chips.length > ROOMS_LISTED_MAX));
+    const place = popup ? this.nodes.sheetBody : this.nodes.roomsBox;
+    if (this.nodes.chips.parentElement !== place) place.append(this.nodes.chips);
+    const sheet = this.nodes.sheet as HTMLDialogElement;
+    if (!popup && sheet.open) sheet.close();
+    this.nodes.opener.hidden = !popup;
+    this.nodes.roomsHint.hidden = popup;
+    (this.nodes.opener as HTMLButtonElement).disabled = locked;
     for (const { room, button } of this.roomChips) this.mark(button, room, current, locked);
 
     this.nodes.card.classList.toggle('locked', locked);
@@ -420,6 +477,11 @@ export class FlatwhiteVacuumCard extends HTMLElement {
     const picked = everyRoom.filter((r) => this.selected.has(r.id)).map((r) => r.name);
     setText(n.roomsHint, picked.length ? picked.join(', ') : this.mapRooms.length ? 'Tap rooms on the map to clean just those' : this.roomChips.length ? 'Choose rooms to clean just those' : '');
     n.clear.hidden = !picked.length;
+    // The field that opens the sheet says what is picked, and the sheet counts them.
+    setText(n.openerText, picked.length ? picked.join(', ') : 'Choose rooms to clean');
+    if (n.opener.title !== picked.join(', ')) n.opener.title = picked.join(', ');
+    setText(n.sheetCount, picked.length ? `${picked.length} selected` : 'None selected');
+    n.sheetClear.hidden = !picked.length;
 
     // The cleaning mode is an extra only some integrations have: without a select that has modes this card knows, the buttons aren't shown.
     const modeEntity = this.e('mode');

@@ -27,6 +27,11 @@ export interface VacuumConfig {
   rooms?: VacuumRoom[];
   /** How to clean just the picked rooms, for integrations Flatwhite doesn't know. */
   clean_rooms?: ServiceCall;
+  /**
+   * Rooms picked from a list (rather than on the map): `list` keeps them under the map, `popup` opens them in a sheet so the card
+   * stays small, and `auto` (the default) lists a few and uses the sheet for many.
+   */
+  rooms_view?: 'auto' | 'popup' | 'list';
   entities?: EntityMap<VacuumKey>;
 }
 
@@ -58,6 +63,10 @@ export function readVacuum(value: unknown, path = 'vacuum', partial = false): Va
       if ((typeof id !== 'number' && typeof id !== 'string') || id === '' || typeof room?.name !== 'string' || !room.name) throw new Error(`${at(`rooms[${i}]`)} needs an id and a name, for example { id: 16, name: Kitchen }`);
       return { id, name: room.name, ...(typeof room.icon === 'string' ? { icon: room.icon } : {}) };
     });
+  }
+  if (v.rooms_view != null) {
+    if (v.rooms_view !== 'auto' && v.rooms_view !== 'popup' && v.rooms_view !== 'list') throw new Error(`${at('rooms_view')} must be auto, popup or list`);
+    out.rooms_view = v.rooms_view;
   }
   if (v.clean_rooms != null) {
     const call = v.clean_rooms as Record<string, unknown> | null;

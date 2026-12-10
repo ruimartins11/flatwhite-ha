@@ -16,7 +16,7 @@ import glass from './glass.css' with {type:'text'};
 import {Lighting} from './light';
 import {FlatwhiteWeatherCard} from './weather';
 import {photo as photoUrl,bindFirstPhoto,bindPhoto,devicePhoto,setPhotoBase,speakerKind} from './photos';
-import {discover,loadEnergy,type CarSelection} from './discover';import {readCars,resolveCars,carArea,type UserCars} from './car-config';import {bindVacuum,readVacuum,type VacuumConfig} from './vacuum-entities';
+import {discover,loadEnergy,type CarSelection} from './discover';import {loadCardata} from './cardata';import {readCars,resolveCars,carArea,type UserCars} from './car-config';import {bindVacuum,readVacuum,type VacuumConfig} from './vacuum-entities';
 import {FlatwhiteEnergyCard,type EnergyConfig} from './energy';import {energyActivity,powerLabel} from './energy-sources';import {ScrollGuard} from './scroll-guard';
 /** Where each appliance card has its room page when neither the YAML nor discovery says. */
 const PLACES:Record<ApplianceKey,string>={tv:'living_room',coffee:'kitchen',dishwasher:'kitchen',vacuum:'studio',tesla:'garage',printer:'studio',network:'hallway',energy:'',camera:''};
@@ -45,7 +45,7 @@ export class FlatwhiteHomeCard extends HTMLElement {
   get editMode(){return this.inEditMode}
   /** In the card editor's preview or a dashboard in edit mode, where Done would save onto the stored card behind the editor's back. If unsure, it counts. */
   private inEditor(){if(this.inPreview||this.inEditMode||this.hasAttribute('preview'))return true;let n:Node|null=this;while(n){if(n instanceof Element&&(EDITOR_HOSTS.has(n.localName)||(n as any).editMode===true||(n as any).lovelace?.editMode))return true;n=n.parentNode instanceof ShadowRoot?n.parentNode.host:n.parentNode}return false}
-  set hass(value:Hass){this.data=value;this.restoreSession();if(this.userConfig.discover!==false)loadEnergy(value,this.energyReady);this.config=this.resolve(this.live());this.build();this.update();}
+  set hass(value:Hass){this.data=value;this.restoreSession();if(this.userConfig.discover!==false)loadEnergy(value,this.energyReady);if(this.userConfig.discover!==false||this.userCars.car||this.userCars.cars)loadCardata(value,this.energyReady);this.config=this.resolve(this.live());this.build();this.update();}
   private energyReady=()=>{this.config=this.resolve(this.live());this.build();this.update();};
   /** The YAML, with anything it leaves out filled in from Home Assistant's areas, devices and integrations. */
   /** The merged config with the user's `customise` settings applied: visible rooms only, hidden lights and speakers dropped (kept while customising, so they show faded and can be brought back). */

@@ -2,6 +2,7 @@ import type {Hass} from './types';
 import {discoverCameras,type ResolvedCameraConfig} from './camera-discovery';
 import {energyFromPreferences,type EnergySettings} from './energy-sources';
 import {STELLANTIS,type CarKey,type TeslaConfig} from './tesla';
+import {cardataCar,cardataVehicles} from './cardata';
 import type {CarSelection} from './car-config';
 import type {Climate} from './climate';
 export type {CarSelection};
@@ -58,7 +59,7 @@ const pick=(rules:[RegExp,string][],text:string,fallback:string)=>rules.find(([r
 let cache:{key:unknown[];exclude:string;car?:string;result:Discovered}|undefined;
 
 export function discover(hass:Hass,exclude:string[]=[],car?:CarSelection):Discovered{
-  const key=[hass.entities,hass.devices,hass.areas,hass.floors,Object.keys(hass.states).length];
+  const key=[hass.entities,hass.devices,hass.areas,hass.floors,Object.keys(hass.states).length,cardataVehicles(hass)];
   const ex=exclude.join('|');
   if(cache&&cache.exclude===ex&&cache.car===car?.device&&cache.key.every((k,i)=>k===key[i]))return cache.result;
   const result=run(hass,new Set(exclude),car);cache={key,exclude:ex,car:car?.device,result};return result;
@@ -127,6 +128,8 @@ function run(hass:Hass,exclude:Set<string>,car?:CarSelection):Discovered{
   const cars=new Map<string,Partial<Record<CarKey,string>>>();
   for(const id of ids){const r=reg[id];if(r?.platform!=='stellantis_vehicles'||!r.translation_key)continue;const key=byKey.get(`${id.split('.')[0]}:${r.translation_key}`);if(!key)continue;const deviceId=r.device_id||'';if(!cars.has(deviceId))cars.set(deviceId,{});cars.get(deviceId)![key as CarKey]??=id;}
   for(const [deviceId,entities] of cars){if(!entities.level&&!entities.range)continue;const d=devices[deviceId];vehicles.push({make:'stellantis',device:deviceId||undefined,entities,name:carName(d)});}
+  // BMW CarData says itself which of its entities is which (see cardata.ts).
+  for(const listed of cardataVehicles(hass)||[]){const bmw=cardataCar(listed,hass);const main=bmw?.entities?.level||bmw?.entities?.range;if(!bmw||!bmw.device||(main&&exclude.has(main))||vehicles.some(v=>v.device===bmw.device))continue;vehicles.push({...bmw,name:carName(devices[bmw.device])||(/^[A-HJ-NPR-Z0-9]{17}$/i.test(bmw.name||'')?undefined:bmw.name)});}
   out.vehicles=vehicles;
   const selected=car?.device?vehicles.find(v=>v.device===car.device):car?undefined:vehicles[0];
   if(selected){out.tesla={...selected,...(vehicles.length>1?{vehicles}:{})};const id=selected.entities?.level||selected.entities?.range||(selected.prefix?`sensor.${selected.prefix}_battery_range`:undefined);place('tesla',id);}

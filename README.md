@@ -64,7 +64,7 @@ Flatwhite is the opposite trade:
 
 **Appliances**
 - **Dishwasher** (Home Connect): progress ring, finish time, programs, options and salt / rinse aid refill warnings when the corresponding Home Connect event sensors are available.
-- **Car**: any make. Tesla (Tesla Fleet): battery arc, range, lock, climate, sentry, frunk; while the car sleeps it shows the last known values instead of "unknown". Peugeot, Citroën, Opel, DS, Fiat (Stellantis Vehicles): battery, range, charging, lock / unlock, climate, start / stop charging and the 80 % limit, with the photo of your car. Any other car: [say which entity is which](#your-own-car) and the card shows its battery, range, charging and lock, and its buttons do what its entities can do (toggle a switch, lock a lock, press a button).
+- **Car**: any make. Tesla (Tesla Fleet): battery arc, range, lock, climate, sentry, frunk; while the car sleeps it shows the last known values instead of "unknown". Peugeot, Citroën, Opel, DS, Fiat (Stellantis Vehicles): battery, range, charging, lock / unlock, climate, start / stop charging and the 80 % limit, with the photo of your car. BMW (BMW CarData): battery, range, charging, cable, doors and where the car is, found on its own. Any other car: [say which entity is which](#your-own-car) and the card shows its battery, range, charging and lock, and its buttons do what its entities can do (toggle a switch, lock a lock, press a button).
 - **Robot vacuum**: live map where you **tap rooms to clean just those** (or pick them from a list when the map doesn't say where they are), plus suction, water and route. Dreame / Mova and Roborock are found on their own; any other vacuum works once the card is [pointed at its map, rooms and entities](#robot-vacuum).
 - **Camera**: a calm live view of any camera, streaming only while it's on screen. Tapo cameras (Tapo: Cameras Control) also get privacy mode, a round pad for pan / tilt, saved positions and People / Pets / Both / Off detection; a person or motion shows under "Happening now".
 - **3D printer** (Bambu Lab): live camera while printing, progress and layers, temperatures and AMS filament colours.
@@ -170,7 +170,7 @@ With no options at all, Flatwhite reads your Home Assistant setup:
 | Climate | Air conditioners and heat pumps (`climate.*`) that have an area. Devices with a target range get separate heating and cooling setpoints. Each room's temperature comes from a temperature sensor in that area, else from the air conditioner there. |
 | Weather | Your forecast (`weather.forecast_home`, or the first weather entity). |
 | Coffee | The La Marzocco integration's main switch. |
-| Car | Tesla Fleet, Teslemetry or Tessie (any `sensor.…_battery_range`), or Stellantis Vehicles (matched by translation key, so any language). Any other make: [map its entities](#your-own-car). |
+| Car | Tesla Fleet, Teslemetry or Tessie (any `sensor.…_battery_range`), Stellantis Vehicles (matched by translation key, so any language), or [BMW CarData](#bmw-cardata) (it tells Flatwhite which of its entities is which). Any other make: [map its entities](#your-own-car). |
 | Robot vacuum | Your vacuum, with its map (an `image` or `camera` entity on the same device), battery, current room, errors and settings. Rooms come from the map (Dreame) or from the integration (Roborock). Anything it doesn't find, you can [map](#robot-vacuum). |
 | 3D printer | Bambu Lab (`sensor.…_print_status`). |
 | Dishwasher | Home Connect, when the appliance is a dishwasher. |
@@ -353,6 +353,28 @@ cars:
 To correct a car that was found, put `entities` next to its `device`: `car: { device: …, entities: { range: sensor.my_better_range } }` (see [Choosing a car](#choosing-a-car)). `charger` and `chargers` work for every car, as in [Live wallbox status](#live-wallbox-status).
 
 A car you describe is shown on the room page of the area its battery entity is in, unless that area is in `exclude`.
+
+### BMW CarData
+
+With the [BMW CarData](https://github.com/kvanbiesen/bmw-cardata-ha) integration the car appears on its own: Flatwhite asks the integration which of its entities is which (the same list its own card uses), so nothing needs to be written. The card shows the battery, range, charging (with the target charge and power), the cable, the doors, whether the car is moving and where it is. BMW's CarData is read-only, so there are no buttons.
+
+If it doesn't appear (an older version of the integration without that list, or a car that hasn't reported its battery yet), map the entities yourself. The entity names start with your car's name and follow BMW's own titles; in **Developer tools → States**, search for `Battery HV State Of Charge` to see yours:
+
+```yaml
+car:
+  entities:
+    level: sensor.ix1_battery_hv_state_of_charge
+    range: sensor.ix1_range_ev_remaining_range
+    limit: sensor.ix1_battery_ev_target_state_of_charge
+    charging: sensor.ix1_charging_ev_charging_state
+    plugged: sensor.ix1_charging_ev_connector_state
+    power: sensor.ix1_battery_ev_charging_power
+    doors: sensor.ix1_doors_lock
+    moving: binary_sensor.ix1_vehicle_motion_state
+    location: device_tracker.ix1
+```
+
+`doors` (rather than `lock`) because the doors are a reading, not something to press. The range is the electric one, to go with the battery arc: a plug-in hybrid's `Range Total range (last sent)` adds the fuel, and a car that only sends that total shows it instead. A car with a Neue Klasse battery sends its level as `Battery EV State Of Charge` instead.
 
 ### Robot vacuum
 

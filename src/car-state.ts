@@ -13,9 +13,9 @@ export type CarMake = 'tesla' | 'stellantis' | 'generic';
 export const words = (state?: string) => (state ?? '').toLowerCase().replace(/[\s_-]+/g, '');
 export const known = (state?: string) => !!state && state !== 'unknown' && state !== 'unavailable';
 
-const CHARGING = new Set(['charging', 'starting', 'inprogress', 'chargingactive']);
+const CHARGING = new Set(['charging', 'starting', 'initialization', 'inprogress', 'chargingactive']);
 const COMPLETE = new Set(['complete', 'completed', 'fullycharged', 'finished', 'finishedfullycharged', 'chargecomplete', 'targetreached', 'full']);
-const STOPPED = new Set(['stopped', 'paused', 'plugged', 'pluggedin', 'connected', 'ready', 'readyforcharging', 'waiting', 'waitingforcharging', 'suspended']);
+const STOPPED = new Set(['stopped', 'paused', 'chargingpaused', 'plugged', 'pluggedin', 'connected', 'ready', 'readyforcharging', 'waiting', 'waitingforcharging', 'suspended']);
 const DISCONNECTED = new Set(['disconnected', 'unplugged', 'notconnected', 'notplugged', 'nopower']);
 
 /** Whether a plug or connection entity says the cable is in: on / off, or the words cars use. */
@@ -49,7 +49,8 @@ export function chargeState(_make: CarMake, state: (key: 'charging' | 'plugged')
  * off means closed (doors). Undefined while it doesn't report.
  */
 export function lockedBy(id: string | undefined, state?: string): boolean | undefined {
-  if (!id || !known(state)) return undefined;
+  // BMW sends UNKNOWN and INVALID in capitals, which Home Assistant keeps as the reading.
+  if (!id || !known(state) || ['unknown', 'invalid'].includes(words(state))) return undefined;
   switch (domainOf(id)) {
     case 'lock': return state === 'locked';
     case 'binary_sensor': return state === 'off';

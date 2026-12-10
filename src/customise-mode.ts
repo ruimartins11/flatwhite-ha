@@ -1,6 +1,8 @@
 // Customise mode: the edit session, saving it to the dashboard, and the edit chrome drawn over the home page.
 import { APPLIANCE_KEYS, applyEdits, CARD_KEYS, type ApplianceKey, type CardKey, type CardSize, customiseYaml, findCards, HEIGHT_MAX, type CardPath, type Edit, replaceAt, type Room, stepHeight, stepWidth, widthLabel } from './customise';
 import { dragReorder, moveItem } from './drag';
+import { layoutBoard } from './layout-board';
+import { measureLayout, MAX_ROWS, place, rowsUsed, settle, type Box, type Layout } from './layout';
 import { screenScale } from './scale';
 import { button, el, icon, type Hass } from './types';
 
@@ -21,6 +23,8 @@ export class CustomiseSession {
   roomSheet?: RoomDraft;
   /** The bar is asking "Discard changes?" after Cancel was pressed with edits made. */
   confirmingDiscard = false;
+  /** The layout board, while open: the card picked on it (kept here so a rebuild of the page keeps it open). */
+  board?: { selected?: CardKey };
   add(e: Edit) { this.edits.push(e); this.error = undefined; this.confirmingDiscard = false; }
   /** The card config with this session's edits applied, for re-rendering live while editing. */
   preview(base: Record<string, any>): Record<string, any> { return applyEdits(base, this.edits); }
@@ -38,7 +42,7 @@ export function dashboardPath(pathname: string): string | null {
  * Storage can be missing, blocked or full, so every access is guarded and a failure just means nothing is kept.
  */
 export const editsKey = (pathname: string) => `flatwhite-customise:${dashboardPath(pathname) ?? 'lovelace'}`;
-const EDIT_KINDS = new Set<Edit['kind']>(['roomOrder', 'overviewOrder', 'roomName', 'roomIcon', 'hide', 'place', 'lightsGrouping', 'size']);
+const EDIT_KINDS = new Set<Edit['kind']>(['roomOrder', 'overviewOrder', 'roomName', 'roomIcon', 'hide', 'place', 'lightsGrouping', 'size', 'layout']);
 export function storeEdits(storage: Storage | undefined, key: string, edits: Edit[]) {
   try {
     if (edits.length) storage?.setItem(key, JSON.stringify(edits)); else storage?.removeItem(key);
@@ -112,6 +116,8 @@ export interface CustomiseView {
   overviewHidden: CardKey[];
   /** The sizes cards have been given (`customise.overview.sizes`), this session's edits applied. */
   sizes?: Partial<Record<CardKey, CardSize>>;
+  /** The free layout the page has (every card's cells), or none when the cards lay themselves out. */
+  layout?: Layout<CardKey>;
   /** Lights and speakers left out. */
   hiddenEntities: string[];
   /** Whether the overview Lights card is grouped by room. */
@@ -132,10 +138,11 @@ export function customiseChrome(page: HTMLElement, main: HTMLElement, view: Cust
   page.querySelector('.rail')?.setAttribute(CHROME_ATTR, '');
   freezeDevices(page);
   blockDeviceTaps(page);
-  main.prepend(customiseBar(view));
+  main.prepend(customiseBar(view, () => openBoard(page, main, view)));
   editRoomBar(page, view);
   editCards(main, view);
   if (view.session.roomSheet) page.append(roomSheet(page, view, view.session.roomSheet, false));
+  if (view.session.board) page.append(boardSheet(page, main, view));
   if (view.session.fallback) page.append(fallbackSheet(view.session.fallback, view.dismissFallback));
 }
 
@@ -199,6 +206,49 @@ const CARD_NAMES: Record<CardKey, string> = {
   tesla: 'Car', vacuum: 'Robot vacuum', printer: '3D printer', network: 'Network', energy: 'Energy', camera: 'Camera',
 };
 
+/** The layout the page has now, from where its cards are drawn: what the board starts from while the cards lay themselves out. */
+function measureCards(main: HTMLElement, cards: HTMLElement[]): Layout<CardKey> {
+  const bento = main.querySelector<HTMLElement>('.bento');
+  if (!bento) return {};
+  const grid = bento.getBoundingClientRect(), k = screenScale(bento, grid);
+  return measureLayout(cards.map(card => {
+    const r = card.getBoundingClientRect();
+    return { key: card.dataset.card as CardKey, left: (r.left - grid.left) / k, top: (r.top - grid.top) / k, width: r.width / k };
+  }), { width: bento.clientWidth, gap: parseFloat(getComputedStyle(bento).columnGap) || 0 });
+}
+
+/** Opens the layout board over the page. */
+function openBoard(page: HTMLElement, main: HTMLElement, view: CustomiseView) {
+  if (page.querySelector('.board-scrim')) return;
+  view.session.board ??= {};
+  page.append(boardSheet(page, main, view));
+}
+
+/**
+ * The layout board of the cards on the page: the free layout if there is one, else the layout the cards have laid
+ * themselves out in (the first change saves all of it).
+ */
+function boardSheet(page: HTMLElement, main: HTMLElement, view: CustomiseView) {
+  const nodes = [...main.querySelectorAll<HTMLElement>('.bento > [data-card]')];
+  const cards = nodes.map(n => ({ key: n.dataset.card as CardKey, name: CARD_NAMES[n.dataset.card as CardKey] }));
+  const free = !!view.layout && Object.keys(view.layout).length > 0;
+  let boxes: Layout<CardKey> = free ? { ...view.layout } : measureCards(main, nodes);
+  // A card the layout doesn't have yet (one that has turned up since) goes under the others.
+  let row = rowsUsed(boxes);
+  for (const c of cards) if (!boxes[c.key]) boxes[c.key] = { x: 1, y: ++row, w: 4, h: 1 };
+  boxes = settle(boxes);
+  const state = (view.session.board ??= {});
+  const sheet = layoutBoard({
+    cards, boxes, free, selected: state.selected,
+    narrow: main.clientWidth > 0 && main.clientWidth <= 1060,
+    select: key => { state.selected = key; },
+    commit: (next, focus) => view.edit([{ kind: 'layout', boxes: next }], focus),
+    close: () => { view.session.board = undefined; sheet.remove(); page.querySelector<HTMLElement>('.customise-action.layout')?.focus(); },
+  });
+  sheet.setAttribute(CHROME_ATTR, '');
+  return sheet;
+}
+
 /**
  * Edit chrome over the page's cards, drawn in a layer laid over `main` (the cards themselves are inert):
  * on the overview each card gets an outline to drag, Move earlier / later, an eye to hide it from the overview
@@ -215,6 +265,8 @@ function editCards(main: HTMLElement, view: CustomiseView) {
   const cards = [...bento.querySelectorAll<HTMLElement>(':scope > [data-card]')].sort((a, b) => Number(a.style.order) - Number(b.style.order));
   const shown = cards.map(c => c.dataset.card as CardKey);
   const hidden = new Set(view.overviewHidden);
+  // With a free layout the cards are placed on the layout board; there's no dragging them into another order here.
+  const free = !!view.layout && Object.keys(view.layout).length > 0;
   const reorder = (keys: CardKey[], focus?: string) => view.edit([orderEdit('overviewOrder', overviewMoveOrder(view.overviewOrder, keys), CARD_KEYS)], focus);
   const boxes = cards.map((card, at) => {
     const key = shown[at], name = CARD_NAMES[key], isHidden = hidden.has(key);
@@ -222,9 +274,10 @@ function editCards(main: HTMLElement, view: CustomiseView) {
     const box = el('div', 'card-edit');
     box.dataset.id = key;
     box.classList.toggle('hidden-card', isHidden);
+    box.classList.toggle('placed', free);
     box.setAttribute('role', 'group');
     box.setAttribute('aria-label', isHidden ? `${name} (hidden from the overview)` : name);
-    box.title = 'Drag to reorder';
+    if (!free) box.title = 'Drag to reorder';
     const bar = el('div', 'card-edit-bar');
     const grip = el('span', 'card-grip');
     grip.setAttribute('aria-hidden', 'true');
@@ -239,8 +292,8 @@ function editCards(main: HTMLElement, view: CustomiseView) {
       () => view.edit([{ kind: 'hide', list: 'overview', id: key, hidden: !isHidden }], `${sel} .card-eye`), 'card-tool card-eye');
     const tools = el('div', 'card-tools');
     tools.dataset.noDrag = '';
-    tools.append(move(at - 1, 'earlier', 'mdi:chevron-left'), move(at + 1, 'later', 'mdi:chevron-right'), eye);
-    bar.append(grip, el('span', 'card-edit-name', name), tools);
+    tools.append(...(free ? [eye] : [move(at - 1, 'earlier', 'mdi:chevron-left'), move(at + 1, 'later', 'mdi:chevron-right'), eye]));
+    bar.append(...(free ? [] : [grip]), el('span', 'card-edit-name', name), tools);
     box.append(bar);
     if (key === 'lights') box.append(lightsGroupingToggle(view, `${sel} .lights-grouping`));
     if ((APPLIANCE_KEYS as CardKey[]).includes(key)) box.append(roomMenu(key as ApplianceKey, name, view, `${sel} select`));
@@ -249,7 +302,7 @@ function editCards(main: HTMLElement, view: CustomiseView) {
     return box;
   });
   layer.append(...boxes);
-  if (boxes.length > 1) dragReorder(layer, boxes, ids => reorder(ids as CardKey[]));
+  if (!free && boxes.length > 1) dragReorder(layer, boxes, ids => reorder(ids as CardKey[]));
 
   const left = new Set(view.hiddenEntities);
   for (const item of bento.querySelectorAll<HTMLElement>('.light-tile[data-entity], .speaker[data-entity]')) {
@@ -293,9 +346,12 @@ function naturalHeight(card: HTMLElement) {
  */
 function sizeControls(key: CardKey, name: string, card: HTMLElement, view: CustomiseView, sel: string) {
   const size = view.sizes?.[key] ?? {};
+  // With a free layout the card has cells: width and rows are its cells, and whatever they lie over moves down.
+  const cells = view.layout?.[key];
   const field = el('div', 'card-size');
   field.dataset.noDrag = '';
   const edit = (edits: Edit[], then: string) => view.edit(edits, `${sel} .${then}`);
+  const resize = (change: Partial<Box>, then: string) => edit([{ kind: 'layout', boxes: place(view.layout!, key, change) }], then);
   const group = (label: string, glyph: string, ...parts: HTMLElement[]) => {
     const g = el('div', 'size-group');
     g.setAttribute('role', 'group');
@@ -309,14 +365,22 @@ function sizeControls(key: CardKey, name: string, card: HTMLElement, view: Custo
     return b;
   };
 
-  const columns = size.width ?? currentColumns(card);
+  const columns = cells?.w ?? size.width ?? currentColumns(card);
   const narrower = stepWidth(columns, -1), wider = stepWidth(columns, 1);
   const width = el('span', 'size-value', widthLabel(columns));
-  width.classList.toggle('custom', size.width !== undefined);
+  width.classList.toggle('custom', cells !== undefined || size.width !== undefined);
+  const setWidth = (w: number) => cells ? resize({ w }, w < columns ? 'size-narrower' : 'size-wider') : edit([{ kind: 'size', card: key, width: w }], w < columns ? 'size-narrower' : 'size-wider');
   field.append(group('width', 'mdi:arrow-expand-horizontal',
-    tool('size-narrower', `Make ${name} narrower`, 'mdi:minus', () => edit([{ kind: 'size', card: key, width: narrower }], 'size-narrower'), narrower === columns),
+    tool('size-narrower', `Make ${name} narrower`, 'mdi:minus', () => setWidth(narrower), narrower === columns),
     width,
-    tool('size-wider', `Make ${name} wider`, 'mdi:plus', () => edit([{ kind: 'size', card: key, width: wider }], 'size-wider'), wider === columns)));
+    tool('size-wider', `Make ${name} wider`, 'mdi:plus', () => setWidth(wider), wider === columns)));
+
+  if (cells) {
+    field.append(group('rows', 'mdi:table-row-height',
+      tool('size-fewer-rows', `Make ${name} one row shorter`, 'mdi:minus', () => resize({ h: cells.h - 1 }, 'size-fewer-rows'), cells.h <= 1),
+      el('span', 'size-value custom', cells.h === 1 ? '1 row' : `${cells.h} rows`),
+      tool('size-more-rows', `Make ${name} one row taller`, 'mdi:plus', () => resize({ h: cells.h + 1 }, 'size-more-rows'), cells.h >= MAX_ROWS)));
+  }
 
   // Height steps from how tall the card is now, so every press shows. At its content it can't go shorter.
   const height = el('span', 'size-value', size.height ? `${size.height} px` : 'Auto');
@@ -332,8 +396,10 @@ function sizeControls(key: CardKey, name: string, card: HTMLElement, view: Custo
       if (next > now) edit([{ kind: 'size', card: key, height: next }], 'size-taller');
     }, (size.height ?? 0) >= HEIGHT_MAX)));
 
-  if (size.width !== undefined || size.height !== undefined) {
-    field.append(tool('size-reset', `Reset ${name} size`, 'mdi:restore', () => edit([{ kind: 'size', card: key, width: null, height: null }], 'size-narrower')));
+  // Reset gives a card back to the page; in a free layout the cells are the board's, so only the height is reset here.
+  if (cells ? size.height !== undefined : size.width !== undefined || size.height !== undefined) {
+    field.append(tool('size-reset', cells ? `Reset ${name} height` : `Reset ${name} size`, 'mdi:restore',
+      () => edit([{ kind: 'size', card: key, ...(cells ? {} : { width: null }), height: null }], cells ? 'size-shorter' : 'size-narrower')));
   }
   return field;
 }
@@ -561,14 +627,14 @@ function textButton(label: string, cls: string, action: () => void) {
  * The bar: Customising, status, Cancel and Done. Cancel with edits made asks first, in the bar itself
  * ("Discard changes?" with Keep editing / Discard), so one stray tap can't lose the session.
  */
-function customiseBar(view: CustomiseView): HTMLElement {
+function customiseBar(view: CustomiseView, openLayout: () => void): HTMLElement {
   const { session, cancel, done } = view;
   const bar = el('div', 'customise-bar');
   bar.setAttribute(CHROME_ATTR, '');
   bar.setAttribute('role', 'toolbar');
   bar.setAttribute('aria-label', 'Customise');
   const redraw = (focus: string) => {
-    const next = customiseBar(view);
+    const next = customiseBar(view, openLayout);
     bar.replaceWith(next);
     next.querySelector<HTMLElement>(focus)?.focus();
   };
@@ -589,8 +655,10 @@ function customiseBar(view: CustomiseView): HTMLElement {
     redraw('.customise-action.keep');
   });
   const doneButton = textButton(session.saving ? 'Saving…' : 'Done', 'customise-action primary', done);
-  cancelButton.disabled = doneButton.disabled = session.saving;
-  bar.append(el('span', 'customise-title', 'Customising'), status, cancelButton, doneButton);
+  const layoutButton = textButton('Layout', 'customise-action layout', openLayout);
+  layoutButton.title = 'Place the cards on the page';
+  cancelButton.disabled = doneButton.disabled = layoutButton.disabled = session.saving;
+  bar.append(el('span', 'customise-title', 'Customising'), status, layoutButton, cancelButton, doneButton);
   return bar;
 }
 

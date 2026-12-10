@@ -722,4 +722,50 @@ describe('Card sizes on the overview', async () => {
     expect(() => card.setConfig({ ...config, customise: { overview: { sizes: { vacuum: { width: 2 } } } } })).toThrow('customise.overview.sizes.vacuum.width must be a whole number of columns, from 3 to 12');
     expect(() => card.setConfig({ ...config, customise: { overview: { sizes: { sofa: { width: 6 } } } } })).toThrow('customise.overview.sizes.sofa is not an overview card');
   });
+
+  describe('a free layout', () => {
+    const layout = { media: { column: 1, row: 2, width: 6 }, rooms: { column: 7, row: 1, width: 3, rows: 2 }, lights: { column: 1, row: 1, width: 6 } };
+    const cells = (e: HTMLElement) => ({ at: e.dataset.at, x: e.style.getPropertyValue('--x'), y: e.style.getPropertyValue('--y'), w: e.style.getPropertyValue('--w'), rows: e.style.getPropertyValue('--rows'), order: e.style.order });
+
+    test('gives each card its cells, and its place in reading order for a page too narrow to place them', async () => {
+      const { root } = await setup({ overview: { layout } });
+      expect(cells(root.querySelector('.rooms-card')!)).toEqual({ at: '', x: '7', y: '1', w: '3', rows: '2', order: '1' });
+      expect(cells(root.querySelector('.media-card')!)).toEqual({ at: '', x: '1', y: '2', w: '6', rows: '1', order: '2' });
+      expect(cells(root.querySelector('.lights-section')!)).toEqual({ at: '', x: '1', y: '1', w: '6', rows: '1', order: '0' });
+      expect((root.querySelector('.bento') as HTMLElement).dataset.layout).toBe('');
+    });
+
+    test('replaces a width the card was given, but not a height', async () => {
+      const { root } = await setup({ overview: { layout, sizes: { rooms: { width: 8, height: 400 }, media: { width: 4 } } } });
+      const rooms = root.querySelector('.rooms-card') as HTMLElement;
+      expect([rooms.dataset.w, rooms.style.getPropertyValue('--wm'), rooms.style.getPropertyValue('--w'), rooms.dataset.h, rooms.style.getPropertyValue('--h')]).toEqual([undefined, '', '3', '', '400px']);
+      expect((root.querySelector('.media-card') as HTMLElement).dataset.w).toBeUndefined();
+    });
+
+    test('is about the cards that are on the page: one that is not there takes no cells, and boxes over each other are settled', async () => {
+      const { root } = await setup({ overview: { layout: { ...layout, vacuum: { column: 1, row: 1, width: 12 }, rooms: { column: 1, row: 1, width: 6 } } } });
+      // Vacuum isn't on this page, so it doesn't push anything. Rooms and the lights both claim the top left: the one that comes first on the page keeps it.
+      expect(cells(root.querySelector('.rooms-card')!)).toMatchObject({ x: '1', y: '1' });
+      expect(cells(root.querySelector('.lights-section')!)).toMatchObject({ x: '1', y: '2' });
+      expect(cells(root.querySelector('.media-card')!)).toMatchObject({ x: '1', y: '3' });
+    });
+
+    test('with no layout, or on a room page, nothing is placed', async () => {
+      const none = await setup({ overview: { hidden: ['weather'] } });
+      expect(none.root.querySelectorAll('[data-at]').length).toBe(0);
+      expect((none.root.querySelector('.bento') as HTMLElement).dataset.layout).toBeUndefined();
+      document.body.replaceChildren();
+      const { root } = await setup({ overview: { layout } });
+      (root.querySelector('.room-open') as HTMLElement).click();
+      await settle();
+      expect(root.querySelectorAll('[data-at]').length).toBe(0);
+      expect((root.querySelector('.bento') as HTMLElement).dataset.layout).toBeUndefined();
+    });
+
+    test('a layout that makes no sense is reported when the dashboard loads', () => {
+      const card = mount<any>(FlatwhiteHomeCard);
+      expect(() => card.setConfig({ ...config, customise: { overview: { layout: { rooms: { column: 12, row: 1, width: 4 } } } } })).toThrow('customise.overview.layout.rooms runs off the page');
+      expect(() => card.setConfig({ ...config, customise: { overview: { layout: { sofa: { column: 1, row: 1 } } } } })).toThrow('customise.overview.layout.sofa is not an overview card');
+    });
+  });
 });

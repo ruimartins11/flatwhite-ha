@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { CARD_KEYS, applyEdits, customiseRooms, customiseYaml, findCards, isDefaultOverviewOrder, overviewHidden, overviewOrder, readSizes, replaceAt, stepHeight, stepWidth, widthLabel, withoutHidden, type CardKey, type Room } from '../src/customise';
+import { CARD_KEYS, applyEdits, customiseRooms, customiseYaml, findCards, isDefaultOverviewOrder, layoutEntries, overviewHidden, overviewOrder, readLayout, readSizes, replaceAt, stepHeight, stepWidth, widthLabel, withoutHidden, type CardKey, type Room } from '../src/customise';
 
 const room = (id: string): Room => ({ id, name: id.toUpperCase(), icon: 'mdi:home' });
 const abc = [room('a'), room('b'), room('c')];
@@ -283,5 +283,61 @@ describe('Card sizes', () => {
     expect(stepHeight(170, -1)).toBe(160);
     expect(stepHeight(1590, 1)).toBe(1600);
     expect(stepHeight(1600, 1)).toBe(1600);
+  });
+});
+
+describe('Free layout in the config', () => {
+  const yaml = {
+    weather: { column: 1, row: 1, width: 6 }, rooms: { column: 7, row: 1, width: 3, rows: 2 }, vacuum: { column: 10, row: 1, width: 3 },
+    media: { column: 1, row: 2, width: 3 }, tesla: { column: 4, row: 2, width: 3 },
+  };
+  const boxes = () => readLayout(yaml);
+
+  test('the YAML is read into boxes of cells, a width of 4 and one row being the usual', () => {
+    expect(boxes()).toEqual({
+      weather: { x: 1, y: 1, w: 6, h: 1 }, rooms: { x: 7, y: 1, w: 3, h: 2 }, vacuum: { x: 10, y: 1, w: 3, h: 1 },
+      media: { x: 1, y: 2, w: 3, h: 1 }, tesla: { x: 4, y: 2, w: 3, h: 1 },
+    });
+    expect(readLayout(undefined)).toEqual({});
+    expect(readLayout({ lights: { column: '1', row: '3', width: '12' } })).toEqual({ lights: { x: 1, y: 3, w: 12, h: 1 } });
+    expect(readLayout({ tv: { column: 9, row: 2 } })).toEqual({ tv: { x: 9, y: 2, w: 4, h: 1 } });
+  });
+  test('anything else is reported with its path', () => {
+    expect(() => readLayout('free')).toThrow('customise.overview.layout must list cards, each with a column and a row');
+    expect(() => readLayout({ vaccum: { column: 1, row: 1 } })).toThrow('customise.overview.layout.vaccum is not an overview card (weather, rooms');
+    expect(() => readLayout({ vacuum: 3 })).toThrow('customise.overview.layout.vacuum must have a column and a row');
+    expect(() => readLayout({ vacuum: { column: 1, row: 1, depth: 2 } })).toThrow('customise.overview.layout.vacuum.depth is not part of a layout (column, row, width or rows)');
+    expect(() => readLayout({ vacuum: { row: 1 } })).toThrow('customise.overview.layout.vacuum needs a column');
+    expect(() => readLayout({ vacuum: { column: 1 } })).toThrow('customise.overview.layout.vacuum needs a row');
+    for (const column of [0, 13, 2.5, 'left']) expect(() => readLayout({ vacuum: { column, row: 1 } })).toThrow('customise.overview.layout.vacuum.column must be a whole number from 1 to 12');
+    for (const width of [2, 13, 'wide']) expect(() => readLayout({ vacuum: { column: 1, row: 1, width } })).toThrow('customise.overview.layout.vacuum.width must be a whole number from 3 to 12');
+    for (const rows of [0, 13]) expect(() => readLayout({ vacuum: { column: 1, row: 1, rows } })).toThrow('customise.overview.layout.vacuum.rows must be a whole number from 1 to 12');
+    expect(() => readLayout({ vacuum: { column: 1, row: 51 } })).toThrow('customise.overview.layout.vacuum.row must be a whole number from 1 to 50');
+    expect(() => readLayout({ vacuum: { column: 10, row: 1, width: 4 } }, 'x')).toThrow('x.vacuum runs off the page: a width of 4 from column 10 needs 13 columns and the page has 12');
+  });
+
+  test('is saved in the card order, with a width always and rows only when there is more than one', () => {
+    expect(layoutEntries({ tesla: { x: 4, y: 2, w: 3, h: 1 }, weather: { x: 1, y: 1, w: 6, h: 1 }, rooms: { x: 7, y: 1, w: 3, h: 2 } })).toEqual({
+      weather: { column: 1, row: 1, width: 6 }, rooms: { column: 7, row: 1, width: 3, rows: 2 }, tesla: { column: 4, row: 2, width: 3 },
+    });
+    expect(Object.keys(layoutEntries(boxes()))).toEqual(['weather', 'rooms', 'media', 'tesla', 'vacuum']);
+    expect(layoutEntries(readLayout(layoutEntries(boxes())))).toEqual(layoutEntries(boxes()));
+  });
+  test('a layout edit sets the layout; null goes back to the automatic one, leaving the rest of customise', () => {
+    const base = { type: T, customise: { overview: { order: ['energy'], sizes: { vacuum: { height: 400 } } }, rooms: { hidden: ['garage'] } } };
+    const free = applyEdits(base, [{ kind: 'layout', boxes: boxes() }]);
+    expect(free.customise.overview.layout).toEqual(layoutEntries(boxes()));
+    expect(free.customise.overview.order).toEqual(['energy']);
+    expect(free.customise.overview.sizes).toEqual({ vacuum: { height: 400 } });
+    expect(free.customise.rooms).toEqual({ hidden: ['garage'] });
+    expect(base.customise.overview).not.toHaveProperty('layout');
+    expect(applyEdits(free, [{ kind: 'layout', boxes: null }])).toEqual(base);
+    expect(applyEdits({ type: T }, [{ kind: 'layout', boxes: null }])).toEqual({ type: T });
+    // A later layout replaces the earlier one as a whole.
+    expect(applyEdits(free, [{ kind: 'layout', boxes: { media: { x: 1, y: 1, w: 4, h: 1 } } }]).customise.overview.layout).toEqual({ media: { column: 1, row: 1, width: 4 } });
+  });
+  test('the YAML a fallback shows has its numbers as numbers', () => {
+    const y = customiseYaml(applyEdits({ type: T }, [{ kind: 'layout', boxes: { rooms: { x: 7, y: 1, w: 3, h: 2 } } }]));
+    expect(y).toBe('customise:\n  overview:\n    layout:\n      rooms:\n        column: 7\n        row: 1\n        width: 3\n        rows: 2\n');
   });
 });

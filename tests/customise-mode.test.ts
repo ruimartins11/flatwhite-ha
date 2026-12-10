@@ -87,6 +87,12 @@ describe('stored edits (an open session survives the dashboard reloading)', () =
     storeEdits(storage, 'k', sizes);
     expect(storedEdits(storage, 'k')).toEqual(sizes);
   });
+  test('a free layout, and the automatic one it can be put back to, come back as they went', () => {
+    const storage = fakeStorage();
+    const layouts: Edit[] = [{ kind: 'layout', boxes: { rooms: { x: 7, y: 1, w: 3, h: 2 } } }, { kind: 'layout', boxes: null }];
+    storeEdits(storage, 'k', layouts);
+    expect(storedEdits(storage, 'k')).toEqual(layouts);
+  });
   test('no edits stores nothing and drops what was stored', () => {
     const storage = fakeStorage();
     const key = editsKey('/home-dash');
@@ -418,9 +424,9 @@ describe('lights grouping in Customise', () => {
 });
 
 describe('Width and Height in Customise', () => {
-  type Opts = { width?: number; natural?: number; sizes?: CustomiseView['sizes'] };
+  type Opts = { width?: number; natural?: number; sizes?: CustomiseView['sizes']; layout?: CustomiseView['layout'] };
   /** One card on a page, as Customise sees it: 405 wide on a 1256 grid, as tall as its row (431) unless let shrink to `natural`. */
-  function withCard({ width = 405, natural = 200, sizes }: Opts, run: (t: { card: HTMLElement; edits: [Edit[], string | undefined][]; root: HTMLElement; pill: () => HTMLElement }) => void) {
+  function withCard({ width = 405, natural = 200, sizes, layout }: Opts, run: (t: { card: HTMLElement; edits: [Edit[], string | undefined][]; root: HTMLElement; pill: () => HTMLElement; view: CustomiseView }) => void) {
     GlobalRegistrator.register({ url: 'http://localhost/' });
     try {
       const page = document.createElement('div');
@@ -435,11 +441,11 @@ describe('Width and Height in Customise', () => {
       const edits: [Edit[], string | undefined][] = [];
       const view: CustomiseView = {
         session: new CustomiseSession(), cancel() {}, done() {}, dismissFallback() {},
-        rooms: [], areaRooms: [], hiddenRooms: [], overviewOrder: [...CARD_KEYS], overviewHidden: [], hiddenEntities: [], sizes,
+        rooms: [], areaRooms: [], hiddenRooms: [], overviewOrder: [...CARD_KEYS], overviewHidden: [], hiddenEntities: [], sizes, layout,
         placement: () => ({ value: 'none', found: 'none' }), edit: (e, focus) => { edits.push([e, focus]); },
       };
       customiseChrome(page, main, view);
-      run({ card, edits, root: page, pill: () => page.querySelector<HTMLElement>('.card-size')! });
+      run({ card, edits, root: page, pill: () => page.querySelector<HTMLElement>('.card-size')!, view });
       page.remove();
     } finally { GlobalRegistrator.unregister(); }
   }
@@ -507,6 +513,91 @@ describe('Width and Height in Customise', () => {
   test('a card at the tallest cannot be made taller', () => {
     withCard({ sizes: { rooms: { height: 1600 } } }, ({ root }) => {
       expect(button(root, 'size-taller').disabled).toBe(true);
+    });
+  });
+
+  describe('with a free layout', () => {
+    const layout = { rooms: { x: 7, y: 1, w: 3, h: 1 } };
+    test("the cards can't be dragged into another order there, and have no order buttons: the board places them", () => {
+      withCard({ layout }, ({ root }) => {
+        const cover = root.querySelector('.card-edit')!;
+        expect(cover.classList.contains('placed')).toBe(true);
+        expect(cover.getAttribute('title')).toBeNull();
+        expect(root.querySelector('.card-grip')).toBeNull();
+        expect(root.querySelector('.card-move')).toBeNull();
+        expect(root.querySelector('.card-eye')).not.toBeNull();
+      });
+      withCard({}, ({ root }) => {
+        expect(root.querySelector('.card-edit')!.classList.contains('placed')).toBe(false);
+        expect(root.querySelector('.card-grip')).not.toBeNull();
+        expect(root.querySelectorAll('.card-move').length).toBe(2);
+        expect(root.querySelector('.size-more-rows')).toBeNull();
+      });
+    });
+
+    test("Width and Rows are the card's cells, and what they lie over moves down", () => {
+      withCard({ layout: { ...layout, media: { x: 10, y: 1, w: 3, h: 1 } } }, ({ root, edits, pill }) => {
+        expect([...pill().querySelectorAll('.size-value')].map(v => v.textContent)).toEqual(['¼', '1 row', 'Auto']);
+        button(root, 'size-more-rows').click();
+        button(root, 'size-wider').click();
+        expect(edits[0]).toEqual([[{ kind: 'layout', boxes: { rooms: { x: 7, y: 1, w: 3, h: 2 }, media: { x: 10, y: 1, w: 3, h: 1 } } }], focus('size-more-rows')]);
+        // A step wider (4 columns) is over the card beside it, which is pushed down.
+        expect(edits[1]).toEqual([[{ kind: 'layout', boxes: { rooms: { x: 7, y: 1, w: 4, h: 1 }, media: { x: 10, y: 2, w: 3, h: 1 } } }], focus('size-wider')]);
+        expect(button(root, 'size-fewer-rows').disabled).toBe(true);
+      });
+      withCard({ layout: { rooms: { x: 7, y: 1, w: 3, h: 12 } } }, ({ root }) => {
+        expect(button(root, 'size-more-rows').disabled).toBe(true);
+        expect(button(root, 'size-fewer-rows').disabled).toBe(false);
+      });
+    });
+
+    test('Height is still a least height in pixels, and Reset there is of the height only', () => {
+      withCard({ layout, sizes: { rooms: { width: 8, height: 520 } } }, ({ root, edits, pill }) => {
+        expect([...pill().querySelectorAll('.size-value')].map(v => v.textContent)).toEqual(['¼', '1 row', '520 px']);
+        button(root, 'size-taller').click();
+        button(root, 'size-reset').click();
+        // A step is from how tall the card is drawn now (431 here), as without a layout.
+        expect(edits[0][0]).toEqual([{ kind: 'size', card: 'rooms', height: 470 }]);
+        expect(edits[1][0]).toEqual([{ kind: 'size', card: 'rooms', height: null }]);
+        expect(button(root, 'size-reset').getAttribute('aria-label')).toBe('Reset Rooms height');
+      });
+      // A width that only the automatic layout uses is not something there is to reset.
+      withCard({ layout, sizes: { rooms: { width: 8 } } }, ({ root }) => {
+        expect(root.querySelector('.size-reset')).toBeNull();
+      });
+    });
+  });
+
+  describe('the layout board', () => {
+    test('opens from the bar, shows the cards as the page lays them out, and is kept while the page is rebuilt', () => {
+      withCard({}, ({ root, view }) => {
+        expect(root.querySelector('.board-scrim')).toBeNull();
+        root.querySelector<HTMLButtonElement>('.customise-bar .layout')!.click();
+        const scrim = root.querySelector('.board-scrim')!;
+        expect(scrim.hasAttribute('data-edit-chrome')).toBe(true);
+        expect([...scrim.querySelectorAll('.board-name')].map(n => n.textContent)).toEqual(['Rooms']);
+        expect(view.session.board).toEqual({});
+        // A second tap on Layout doesn't stack another board.
+        root.querySelector<HTMLButtonElement>('.customise-bar .layout')!.click();
+        expect(root.querySelectorAll('.board-scrim').length).toBe(1);
+        // The page is rebuilt (a change was made): the board is made again, with the card that was picked.
+        scrim.querySelector<HTMLElement>('.board-card')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(view.session.board).toEqual({ selected: 'rooms' });
+        scrim.querySelector<HTMLButtonElement>('.primary')!.click();
+        expect(root.querySelector('.board-scrim')).toBeNull();
+        expect(view.session.board).toBeUndefined();
+      });
+    });
+
+    test('saves a change as the whole layout, and one that is already free as it is, with the new card under the others', () => {
+      withCard({ layout: { rooms: { x: 7, y: 1, w: 3, h: 1 } } }, ({ root, edits }) => {
+        root.querySelector<HTMLButtonElement>('.customise-bar .layout')!.click();
+        const scrim = root.querySelector('.board-scrim')!;
+        expect(scrim.querySelector<HTMLElement>('.board-card')!.style.gridColumn).toBe('7 / span 3');
+        scrim.querySelector<HTMLElement>('.board-card')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        scrim.querySelector<HTMLButtonElement>('.board-tools .rows-more')!.click();
+        expect(edits).toEqual([[[{ kind: 'layout', boxes: { rooms: { x: 7, y: 1, w: 3, h: 2 } } }], '.board-tools .rows-more']]);
+      });
     });
   });
 });

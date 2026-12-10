@@ -1,4 +1,5 @@
 // Applies the user's `customise` settings (from the in-card Customise mode) to the resolved config. Pure.
+import { COLUMNS, MAX_ROW, MAX_ROWS, MIN_WIDTH, type Layout } from './layout';
 export type CardKey = 'weather' | 'rooms' | 'media' | 'coffee' | 'tv' | 'lights' | 'climate' | 'dishwasher' | 'tesla' | 'vacuum' | 'printer' | 'network' | 'energy' | 'camera';
 /**
  * The overview's default order: exactly what home.css's `.bento > … { order }` rules give (network shares 6 with
@@ -12,10 +13,13 @@ export const APPLIANCE_KEYS: ApplianceKey[] = ['coffee', 'tv', 'dishwasher', 'te
 
 export type CustomiseConfig = {
   rooms?: { order?: string[]; hidden?: string[]; names?: Record<string, string>; icons?: Record<string, string> };
-  overview?: { order?: CardKey[]; hidden?: CardKey[]; sizes?: Partial<Record<CardKey, CardSize>> };
+  overview?: { order?: CardKey[]; hidden?: CardKey[]; sizes?: Partial<Record<CardKey, CardSize>>; layout?: Partial<Record<CardKey, LayoutEntry>> };
   hidden_entities?: string[];
 };
 export type Room = { id: string; name: string; icon: string };
+
+/** A card's cells in a free layout: its first `column` and `row`, how many columns wide (4 unless said) and rows tall (1 unless said). */
+export type LayoutEntry = { column: number; row: number; width?: number; rows?: number };
 
 /** A card's own size on the overview: its width in columns of the page's 12, and the least height it has, in px. */
 export type CardSize = { width?: number; height?: number };
@@ -72,6 +76,42 @@ export function stepHeight(height: number, direction: 1 | -1, floor = 0): number
 /** A width in words the pill can show: `⅓` for 4 of 12 columns. */
 export const widthLabel = (columns: number) => ({ 3: '¼', 4: '⅓', 6: '½', 8: '⅔', 9: '¾', 12: 'Full' } as Record<number, string>)[columns] ?? `${columns}/12`;
 
+/**
+ * `customise.overview.layout` as written: a card key to the cells it takes, `{ column, row, width, rows }`. Anything that
+ * isn't one is reported with its path. A card runs from its column for `width` columns (4 unless said) and from its row for
+ * `rows` rows (1 unless said), and can't run off the right edge of the page.
+ */
+export function readLayout(value: unknown, path = 'customise.overview.layout'): Layout<CardKey> {
+  if (value == null) return {};
+  if (!isObj(value)) throw new Error(`${path} must list cards, each with a column and a row`);
+  const out: Layout<CardKey> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (!CARD_KEYS.includes(key as CardKey)) throw new Error(`${path}.${key} is not an overview card (${CARD_KEYS.join(', ')})`);
+    if (!isObj(entry)) throw new Error(`${path}.${key} must have a column and a row`);
+    for (const k of Object.keys(entry)) if (!['column', 'row', 'width', 'rows'].includes(k)) throw new Error(`${path}.${key}.${k} is not part of a layout (column, row, width or rows)`);
+    const whole = (field: string, min: number, max: number, fallback?: number) => {
+      const n = entry[field] == null ? fallback : numberOf(entry[field]);
+      if (n === undefined) throw new Error(`${path}.${key} needs a ${field}`);
+      if (typeof n !== 'number' || !Number.isInteger(n) || n < min || n > max) throw new Error(`${path}.${key}.${field} must be a whole number from ${min} to ${max}`);
+      return n;
+    };
+    const w = whole('width', MIN_WIDTH, COLUMNS, 4), x = whole('column', 1, COLUMNS);
+    if (x + w - 1 > COLUMNS) throw new Error(`${path}.${key} runs off the page: a width of ${w} from column ${x} needs ${x + w - 1} columns and the page has ${COLUMNS}`);
+    out[key as CardKey] = { x, y: whole('row', 1, MAX_ROW), w, h: whole('rows', 1, MAX_ROWS, 1) };
+  }
+  return out;
+}
+
+/** A layout as it is saved: each card's cells in the card order, with the width and rows only when they aren't the usual. */
+export function layoutEntries(layout: Layout<CardKey>): Partial<Record<CardKey, LayoutEntry>> {
+  const out: Partial<Record<CardKey, LayoutEntry>> = {};
+  for (const key of CARD_KEYS) {
+    const b = layout[key];
+    if (b) out[key] = { column: b.x, row: b.y, width: b.w, ...(b.h > 1 ? { rows: b.h } : {}) };
+  }
+  return out;
+}
+
 export function customiseRooms(rooms: Room[], c?: CustomiseConfig): { all: Room[]; visible: Room[] } {
   const r = c?.rooms;
   const byId = new Map(rooms.map(room => [room.id, room]));
@@ -113,7 +153,9 @@ export type Edit =
   | { kind: 'place'; card: ApplianceKey; room?: string }
   | { kind: 'lightsGrouping'; grouping?: 'room' }
   /** A card's size: `width` / `height` set it, `null` clears it, and leaving one out leaves it as it is. */
-  | { kind: 'size'; card: CardKey; width?: number | null; height?: number | null };
+  | { kind: 'size'; card: CardKey; width?: number | null; height?: number | null }
+  /** The whole free layout (every card's cells), or `null` to go back to the automatic one. */
+  | { kind: 'layout'; boxes: Layout<CardKey> | null };
 
 function prune(v: any): any {
   if (Array.isArray(v)) return v;
@@ -163,6 +205,10 @@ export function applyEdits(card: Record<string, any>, edits: Edit[]): Record<str
       }
       if (size.width !== undefined || size.height !== undefined) sizes[e.card] = size; else delete sizes[e.card];
       c.overview = { ...c.overview, sizes };
+    } else if (e.kind === 'layout') {
+      const overview = { ...c.overview };
+      if (e.boxes) overview.layout = layoutEntries(e.boxes); else delete overview.layout;
+      c.overview = overview;
     } else if (e.room) placement[e.card] = e.room;
     else delete placement[e.card];
   }

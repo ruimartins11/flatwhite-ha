@@ -48,7 +48,7 @@ Flatwhite is the opposite trade:
 - **One line, and it's done.** Add `type: custom:flatwhite-home-card` and it builds itself from your areas, lights, speakers and integrations. A new lamp or a new room shows up on its own.
 - **Calm enough to live with.** Frosted glass, one soft light, real photos of your own devices, a warm dark mode. It shows what's happening right now and stays quiet otherwise, so it reads at a glance on a wall tablet, a phone or a desktop.
 - **Cards that replace whole setups.** Tap rooms on the robot vacuum's map to clean just those, watch the 3D printer's camera, see the dishwasher's finish time, the car's range, the espresso machine's boilers, and a week of electricity by night, day and peak rate, each in one card that already knows your integration.
-- **Arrange it by touching it.** Drag rooms and cards into your own order, make a card wider or taller, hide what you don't use, choose which room each appliance lives in, without opening YAML ([Customise without YAML](#customise-without-yaml)).
+- **Arrange it by touching it.** Drag rooms and cards into your own order, make a card wider or taller, put each one exactly where you want it on the page, hide what you don't use, choose which room each appliance lives in, without opening YAML ([Customise without YAML](#customise-without-yaml)).
 - **Free, and installs through HACS.**
 
 ## What's in it
@@ -195,6 +195,7 @@ If you're a Home Assistant admin, the pencil in the left rail opens **Customise*
 - **Rooms:** drag the room pills to reorder them, hide a room with its eye, or tap a room to rename it or change its icon.
 - **Overview cards:** drag a card to move it (or use its Move earlier / Move later buttons), or hide it from the overview with its eye. A hidden card still shows on its room page.
 - **Card sizes:** every card has **Width** and **Height** at its foot, each a minus and a plus around its value. Width steps through the page's 12 columns: a quarter, a third, a half, two thirds, three quarters and the whole row. Height steps by about 40 px from how tall the card is now. **Auto** is what the page gives it; a card can't be made shorter than its content, and one with a height of its own no longer stretches to the height of its row. **Reset** gives the card back to the page. Everything else on the page moves to make room.
+- **Layout:** the **Layout** button opens a board of the page's 12 columns with every card a block, and you put each card exactly where you want it, for example Listening and the car right under the weather card ([Free layout](#free-layout)).
 - **Appliances:** pick which room page shows the coffee machine, TV, dishwasher, car, vacuum, printer, network or energy card, or choose **Overview only**.
 - **Lights and speakers:** leave one out with the eye on its tile or in the speaker picker.
 
@@ -203,6 +204,36 @@ Hidden things stay on the page while you customise, faded, so you can bring them
 Done saves to the dashboard itself, so it looks the same on every device and everyone sees it. Your changes go under the card's `customise:` and `placement:` keys, which you can see and edit in the card's YAML. Nothing else in the card changes. If the dashboard is kept in a YAML file, or has more than one Flatwhite card, Flatwhite can't save it for you. In that case Done shows the YAML to paste into the card, with a Copy button.
 
 Sizes are for the overview; a room page keeps its own layout. A width is a share of the page, so on a narrower page (a tablet standing up) no card is narrower than half a row, and on a phone every card takes a whole row and its height is left out. A lights card given a width lays its tiles out for it.
+
+### Free layout
+
+Left to itself, the overview fills its rows from left to right, so a tall card (Rooms with a dozen rooms, say) makes everything after it wait until its row ends. **Layout** in Customise's bar lets you place each card yourself instead.
+
+The board shows the page as 12 columns, each card a block:
+
+- **Move:** drag a block, or pick it and use the arrow buttons under the board or the arrow keys.
+- **Resize:** drag a block's corner, use the Width and Rows buttons, or hold Shift and press the arrow keys.
+- **In the way:** a card you move or stretch onto another pushes it down, and empty rows close up.
+- **Automatic layout:** hands the page back to Flatwhite (it shows once you have a layout). The board always starts from the page as it is now, so your first change keeps every other card where it already is.
+
+A row is as tall as the tallest card that is only in that row, and a card spanning several rows shares them. So to get Listening and the car under the weather card, give the tall Rooms card two rows and drag the other two into the second row; nothing else moves. Once there is a layout, each card's cover in Customise shows Width, Rows and Height, so you can resize from there too.
+
+You can write the layout by hand, under `customise.overview`:
+
+```yaml
+customise:
+  overview:
+    layout:
+      weather: { column: 1, row: 1, width: 6 }
+      rooms:   { column: 7, row: 1, width: 3, rows: 2 }    # two rows tall, so the cards under the weather fit beside it
+      vacuum:  { column: 10, row: 1, width: 3, rows: 2 }
+      media:   { column: 1, row: 2, width: 3 }
+      tesla:   { column: 4, row: 2, width: 3 }
+```
+
+`column` and `row` count from 1. `width` is in columns (3 to 12, 4 unless you say) and `rows` is how many rows the card takes (1 to 12, 1 unless you say). A card can't run off the right edge, and overlapping cards are pushed down rather than drawn over each other. A card you don't list, such as a new device's, takes a free place. A card's `layout` replaces its width in `sizes`; its `sizes` height still applies.
+
+Placing needs room: it shows on pages wider than 1060 px. On a narrower page (a tablet standing up, a phone) the cards follow each other in reading order, as they do without a layout, and the board says so.
 
 ## Configuration
 
@@ -278,6 +309,10 @@ customise:                     # what Customise writes; you can also write it by
     sizes:                                    # a card's own size on the overview, see "Customise without YAML"
       vacuum: { width: 6 }                    # columns of the page's 12 (3 to 12): half a row
       camera: { width: 8, height: 520 }       # and at least this many pixels tall (160 to 1600)
+    # layout:                                 # or put cards in cells of the 12 columns, see "Free layout"
+    #   weather: { column: 1, row: 1, width: 6 }
+    #   rooms: { column: 7, row: 1, width: 3, rows: 2 }
+    #   tesla: { column: 1, row: 2, width: 3 }
   hidden_entities: [light.christmas_tree, media_player.kitchen_speaker]   # lights and speakers left out
 daily: https://example.com     # optional: a site serving latest.webp + history.json for the TV screen
 tv_screen: { left: 0.8, top: 1.7, width: 98.3, height: 90.2 }   # % of tv.webp

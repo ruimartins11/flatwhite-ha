@@ -660,6 +660,121 @@ async function sizeScenario(name, options) {
   await context.close();
 }
 
+/**
+ * A free layout: cards placed in the matrix from the YAML, the board that edits it (a tall card taking two rows lets the cards
+ * beside it come up under its neighbour while nothing else moves; dragging a block; back to automatic), a narrower page, and a scaled one.
+ */
+async function layoutScenario(name, options) {
+  const context = await browser.newContext({ ...options, timezoneId: 'Europe/Dublin', locale: 'en-IE' });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  const open = async () => {
+    await page.goto(`${server.url}/?extra=1&mapping=1&energy=1&admin=1&nolens=1${bundleQuery}`);
+    await page.waitForFunction(() => window.harness?.ready);
+    await page.evaluate(() => harness.patch('sensor.unrelated_1', '5'));
+    await page.waitForTimeout(500);
+  };
+  await open();
+  await page.evaluate(() => localStorage.removeItem('flatwhite-home'));
+  await open();
+  const home = page.locator('flatwhite-home-card');
+  const rect = key => home.locator(`.bento > [data-card="${key}"]`).evaluate(e => { const r = e.getBoundingClientRect(); return { left: r.left, top: r.top + scrollY, width: r.width, height: r.height }; });
+  const near = (value, wanted, by = 2) => Math.abs(value - wanted) <= by;
+  const layout = value => page.evaluate(value => harness.configure({ ...harness.config, customise: { overview: { layout: value } } }), value);
+  const block = key => home.locator(`.board-card[data-id="${key}"]`);
+  // The board is a dialog over the page: its buttons are the ones to press (the cards' own have the same names).
+  const board = home.locator('.board-sheet');
+  const press = label => board.getByRole('button', { name: label, exact: true }).click();
+
+  // A short card (the TV, standing in for the weather) with a tall one beside it (the car) and two cards below it.
+  await layout({
+    tv: { column: 1, row: 1, width: 6 }, tesla: { column: 7, row: 1, width: 3 }, media: { column: 1, row: 2, width: 3 }, rooms: { column: 4, row: 2, width: 3 },
+    vacuum: { column: 1, row: 3, width: 6 }, lights: { column: 1, row: 4, width: 12 }, camera: { column: 1, row: 5, width: 12 }, energy: { column: 1, row: 6, width: 12 },
+  });
+  // A 1256px page has columns 86.3px wide and 20px apart: six take 618px, and the seventh starts 638px in.
+  await poll(() => rect('tv'), t => near(t.width, 618), 'The TV takes six columns');
+  const tv = await rect('tv'), car = await rect('tesla'), media = await rect('media'), rooms = await rect('rooms');
+  assert(near(car.left - tv.left, 638), `The car starts in the seventh column: ${car.left - tv.left}`);
+  assert(near(car.top, tv.top) && near(rooms.top, media.top), 'Cards in a row start together');
+  assert(near(rooms.left - media.left, 3 * 106.3, 2), 'and the Rooms card is in the fourth column');
+  assert(near(media.top, tv.top + tv.height + 20), `The row is as tall as its tallest card: the cards below start ${media.top - tv.top} down`);
+  assert(tv.height > 600, `so the short TV is stretched to the tall car (${tv.height})`);
+
+  // A narrower page can't place them: the cards follow each other, in reading order and inside the page.
+  await page.setViewportSize({ width: 900, height: 900 });
+  await poll(() => page.evaluate(() => [...harness.card.shadowRoot.querySelectorAll('.bento > [data-card]')].every(c => c.getBoundingClientRect().right <= innerWidth)), Boolean, 'A narrower page keeps its cards inside it');
+  assert((await rect('tv')).top <= (await rect('tesla')).top, 'in reading order');
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await poll(() => rect('tv'), t => near(t.width, 618), 'and back');
+
+  // The board: the car takes two rows, so the cards below the TV come up under it, and nothing else moves.
+  await home.getByRole('button', { name: 'Customise' }).click();
+  await poll(() => home.locator('.card-edit').count(), n => n > 3, 'Customise covers every card');
+  assert.equal(await home.locator('.card-grip').count(), 0, 'With a free layout there is no dragging cards into an order');
+  await home.getByRole('button', { name: 'Layout', exact: true }).click();
+  await poll(() => home.locator('.board-card').count(), n => n === 8, 'The board has a block for every card');
+  // (Customise's bar pushes the page down, so what is compared is measured again here.)
+  const before = { tv: await rect('tv'), car: await rect('tesla'), media: await rect('media'), rooms: await rect('rooms') };
+  await block('tesla').click();
+  await press('Make Car one row taller');
+  await poll(async () => (await rect('media')).top, top => top < before.media.top - 150, 'The cards below come up');
+  const after = { tv: await rect('tv'), car: await rect('tesla'), media: await rect('media'), rooms: await rect('rooms') };
+  assert(near(after.media.top, before.tv.top + 353 + 20, 60), `under the TV: ${after.media.top - before.tv.top}`);
+  assert(near(after.car.top, before.car.top) && near(after.car.left, before.car.left) && near(after.car.width, before.car.width), 'The car stays where it was');
+  assert(near(after.tv.top, before.tv.top) && near(after.tv.left, before.tv.left) && near(after.tv.width, before.tv.width), 'as does the TV');
+  assert(after.tv.height < before.tv.height - 150, `which is no longer stretched to the car: ${after.tv.height}`);
+  assert(near(after.media.top, after.tv.top + after.tv.height + 20) && near(after.rooms.top, after.media.top), 'and the two cards under it sit right below it');
+  assert(near(after.car.height, after.media.top + Math.max(after.media.height, after.rooms.height) - after.car.top), 'while the car spans the rows of both');
+
+  // Dragging a block moves it by cells: Rooms from the fourth column to the tenth, in the same row.
+  const cell0 = await home.locator('.board-cell').nth(0).boundingBox(), cell1 = await home.locator('.board-cell').nth(1).boundingBox();
+  const unit = cell1.x - cell0.x;
+  const grab = await block('rooms').boundingBox();
+  const [gx, gy] = [grab.x + grab.width / 2, grab.y + grab.height / 2];
+  await page.mouse.move(gx, gy);
+  await page.mouse.down();
+  await page.mouse.move(gx + unit * 3, gy, { steps: 6 });
+  await page.mouse.move(gx + unit * 6, gy, { steps: 6 });
+  await page.mouse.up();
+  await poll(async () => (await rect('rooms')).left - before.tv.left, left => near(left, 9 * 106.3, 3), 'Rooms moves to the tenth column');
+  assert.equal(await block('rooms').evaluate(b => b.style.gridColumn), '10 / span 3');
+
+  // Back to the automatic layout: the cards lay themselves out again.
+  await press('Automatic layout');
+  await poll(() => home.locator('.bento[data-layout]').count(), n => n === 0, 'The page is no longer laid out by cells');
+  await poll(async () => (await rect('rooms')).width, w => near(w, 405), 'and Rooms is a third of the row again');
+  await press('Done');
+  await poll(() => home.locator('.board-scrim').count(), n => n === 0, 'The board closes');
+  await home.getByRole('button', { name: 'Cancel' }).click();
+  await home.getByRole('button', { name: 'Discard', exact: true }).click();
+  await poll(() => home.locator('.card-edit').count(), n => n === 0, 'Customise is left');
+
+  // On a page drawn at 70% a block still moves by the cells the pointer crossed, and the page follows.
+  await page.evaluate(() => localStorage.setItem('flatwhite-home', JSON.stringify({ scale: '0.7' })));
+  await open();
+  await layout({ tv: { column: 1, row: 1, width: 6 }, media: { column: 1, row: 2, width: 3 }, rooms: { column: 4, row: 2, width: 3 } });
+  await home.getByRole('button', { name: 'Customise' }).click();
+  await poll(() => home.locator('.card-edit').count(), n => n > 1, 'Customise at 70%');
+  await home.getByRole('button', { name: 'Layout', exact: true }).click();
+  await poll(() => home.locator('.board-card').count(), n => n === 8, 'The board at 70% (the cards the layout has no cells for yet go under the others)');
+  const small0 = await home.locator('.board-cell').nth(0).boundingBox(), small1 = await home.locator('.board-cell').nth(1).boundingBox();
+  const step = small1.x - small0.x, held = await block('media').boundingBox();
+  await page.mouse.move(held.x + held.width / 2, held.y + held.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(held.x + held.width / 2 + step * 4, held.y + held.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await poll(() => block('media').evaluate(b => b.style.gridColumn), column => column === '5 / span 3', 'A block moves four columns at 70%');
+  await page.evaluate(() => localStorage.removeItem('flatwhite-home'));
+  assert.deepEqual(errors, []);
+  report.scenarios.push({ name: `${name}-layout`, result: 'passed', checks: [
+    'cards placed in cells from the YAML: columns, rows that are as tall as their tallest card', 'a narrower page flows them in reading order, inside the page',
+    'the board: a tall card taking two rows brings the cards beside it up while nothing else moves', 'a block dragged by cells', 'back to the automatic layout', 'a block dragged on a page drawn at 70%',
+  ] });
+  await context.close();
+}
+
 async function privacyOnLoad() {
   const context = await browser.newContext({ ...devices['Pixel 10 Pro'] });
   const page = await context.newPage();
@@ -721,8 +836,8 @@ async function performance(churn, nolens) {
 }
 
 try {
-  // E2E_ONLY=mapping (the mapped-devices scenarios), E2E_ONLY=scale (the page's size) or E2E_ONLY=sizes (the cards') runs just those: a quick check while working on them.
-  const only = ['mapping', 'scale', 'sizes'].includes(process.env.E2E_ONLY) ? process.env.E2E_ONLY : '';
+  // E2E_ONLY=mapping (the mapped-devices scenarios), E2E_ONLY=scale (the page's size), E2E_ONLY=sizes (the cards') or E2E_ONLY=layout (their places) runs just those: a quick check while working on them.
+  const only = ['mapping', 'scale', 'sizes', 'layout'].includes(process.env.E2E_ONLY) ? process.env.E2E_ONLY : '';
   if (!process.argv.includes('--perf-only')) {
     if (!only) {
       await functional('desktop', { viewport: { width: 1280, height: 900 } });
@@ -737,6 +852,7 @@ try {
     // A 12" tablet on the wall: about 1400 CSS pixels wide.
     if (!only || only === 'scale') await scaleScenario('wall-tablet', { viewport: { width: 1400, height: 900 } });
     if (!only || only === 'sizes') await sizeScenario('wall-tablet', { viewport: { width: 1400, height: 900 } });
+    if (!only || only === 'layout') await layoutScenario('wall-tablet', { viewport: { width: 1400, height: 900 } });
     if (!only) {
       await wallboxScenario('desktop',{viewport:{width:1280,height:900}});
       await wallboxScenario('android',devices['Pixel 10 Pro']);

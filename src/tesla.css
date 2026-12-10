@@ -83,7 +83,14 @@ h2 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
 .divider { border: 0; height: 1px; margin: 2px 0; background: var(--rim-low); }
 
 .actions { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+/* What a car offers varies with what is mapped: a few actions share the row, more than six wrap into even rows. */
+.actions[data-count="0"], .divider[hidden] { display: none; }
+.actions[data-count="1"] { grid-template-columns: minmax(0, 1fr); }
+.actions[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.actions[data-count="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .actions[data-count="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.actions[data-count="5"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.actions[data-count="7"], .actions[data-count="8"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .action { -webkit-appearance: none; appearance: none; display: grid; justify-items: center; gap: 6px; border: 0; background: none; padding: 0; color: var(--fg); }
 .action .ring {
   width: 52px; height: 52px; display: grid; place-items: center; border-radius: 50%;
@@ -103,6 +110,7 @@ h2 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
 
 @container (max-width: 440px) {
   .actions { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 14px; }
+  .actions[data-count="5"], .actions[data-count="7"], .actions[data-count="8"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .gauge { width: 112px; height: 112px; }
   .level { font-size: 34px; }
   .range { font-size: 32px; }

@@ -2,7 +2,9 @@ import type {Hass} from './types';
 import {discoverCameras,type ResolvedCameraConfig} from './camera-discovery';
 import {energyFromPreferences,type EnergySettings} from './energy-sources';
 import {STELLANTIS,type CarKey,type TeslaConfig} from './tesla';
+import type {CarSelection} from './car-config';
 import type {Climate} from './climate';
+export type {CarSelection};
 
 /**
  * Zero-config: whatever the card's YAML leaves out is filled in from Home Assistant itself.
@@ -14,11 +16,13 @@ export interface Room {id:string;name:string;icon:string;}
 export interface Light {entity:string;name:string;room:string;icon?:string;door?:string;}
 export interface Media {entity:string;name:string;room:string;}
 type Card='tv'|'coffee'|'dishwasher'|'vacuum'|'tesla'|'printer'|'network'|'energy'|'camera';
-/** Select exactly one Home Assistant car device; an unmatched selection never falls back to another car. */
-export interface CarSelection {device:string;charger?:string;chargers?:Record<string,string>;}
 export interface Discovered {
   weather?:string;coffee?:{entity:string};rooms?:Room[];lights?:Light[];media?:Media[];tv?:string;
-  tesla?:TeslaConfig;vacuum?:string;printer?:{prefix:string;name?:string};dishwasher?:string;
+  /** The car shown first: the one `car.device` selects (an unmatched selection never falls back to another car), else the first found. */
+  tesla?:TeslaConfig;
+  /** Every car found, whichever is selected. */
+  vehicles?:TeslaConfig[];
+  vacuum?:string;printer?:{prefix:string;name?:string};dishwasher?:string;
   network?:{ping?:string;speedtest?:string;dns?:string;devices?:{prefix:string;name?:string;icon?:string}[]};
   energy?:EnergySettings;
   camera?:ResolvedCameraConfig|ResolvedCameraConfig[];
@@ -123,7 +127,8 @@ function run(hass:Hass,exclude:Set<string>,car?:CarSelection):Discovered{
   const cars=new Map<string,Partial<Record<CarKey,string>>>();
   for(const id of ids){const r=reg[id];if(r?.platform!=='stellantis_vehicles'||!r.translation_key)continue;const key=byKey.get(`${id.split('.')[0]}:${r.translation_key}`);if(!key)continue;const deviceId=r.device_id||'';if(!cars.has(deviceId))cars.set(deviceId,{});cars.get(deviceId)![key as CarKey]??=id;}
   for(const [deviceId,entities] of cars){if(!entities.level&&!entities.range)continue;const d=devices[deviceId];vehicles.push({make:'stellantis',device:deviceId||undefined,entities,name:carName(d)});}
-  const selected=car?vehicles.find(v=>v.device===car.device):vehicles[0];
+  out.vehicles=vehicles;
+  const selected=car?.device?vehicles.find(v=>v.device===car.device):car?undefined:vehicles[0];
   if(selected){out.tesla={...selected,...(vehicles.length>1?{vehicles}:{})};const id=selected.entities?.level||selected.entities?.range||(selected.prefix?`sensor.${selected.prefix}_battery_range`:undefined);place('tesla',id);}
   if(vacuum){out.vacuum=vacuum;place('vacuum',vacuum);}
   if(printer){const d=device(printer);out.printer={prefix:prefixOf(printer,'sensor','_print_status')!,name:d?.name_by_user||undefined};place('printer',printer);}

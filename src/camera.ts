@@ -1,5 +1,6 @@
 import { el, icon, connected, emitError, setChildren, setText, moreInfo, type Hass, type Entity } from './types';
 import { normalizeCamera, type ResolvedCameraConfig } from './camera-discovery';
+import { readEntities, type EntityMap } from './entities';
 import css from './camera.css' with { type: 'text' };
 import glass from './glass.css' with { type: 'text' };
 
@@ -28,11 +29,21 @@ export interface CameraConfig {
   room?: string;
   /** Binary sensors (motion, person, pet …) for the "Happening now" capsule and the status line. */
   events?: string[];
+  /** The controls a camera has, when they aren't named after `prefix` (or it isn't a Tapo): privacy, up / down / left / right, preset, person, pet, motion. */
+  entities?: EntityMap<CameraKey>;
 }
+
+/** Tapo (tapo_control) names its controls after the camera: key → [domain, suffix after the prefix]. */
+const CAMERA = {
+  privacy: ['switch', 'privacy'], up: ['button', 'move_up'], down: ['button', 'move_down'], left: ['button', 'move_left'], right: ['button', 'move_right'],
+  preset: ['select', 'move_to_preset'], person: ['select', 'person_detection'], pet: ['select', 'pet_detection'], motion: ['select', 'motion_detection'],
+} as const;
+export type CameraKey = keyof typeof CAMERA;
+export const CAMERA_KEYS = Object.keys(CAMERA) as CameraKey[];
 
 export type Detect = 'people' | 'pets' | 'both' | 'off';
 const DETECT: [Detect, string][] = [['people', 'People'], ['pets', 'Pets'], ['both', 'Both'], ['off', 'Off']];
-const MOVES: [string, string, string][] = [['up', 'Tilt up', 'mdi:chevron-up'], ['left', 'Pan left', 'mdi:chevron-left'], ['right', 'Pan right', 'mdi:chevron-right'], ['down', 'Tilt down', 'mdi:chevron-down']];
+const MOVES: [CameraKey, string, string][] = [['up', 'Tilt up', 'mdi:chevron-up'], ['left', 'Pan left', 'mdi:chevron-left'], ['right', 'Pan right', 'mdi:chevron-right'], ['down', 'Tilt down', 'mdi:chevron-down']];
 /** Without a live stream element, a snapshot is refreshed this often while visible. */
 const SNAPSHOT_MS = 10000;
 
@@ -108,6 +119,7 @@ export class FlatwhiteCameraCard extends HTMLElement {
 
   setConfig(config: CameraConfig) {
     if (!config.cameras?.length && !config.prefix && !config.entity?.startsWith('camera.')) throw new Error('Set a camera entity or Tapo prefix.');
+    config = { ...config, entities: readEntities(config.entities, CAMERA_KEYS, 'entities') };
     this.input = { ...config };
     this.config = normalizeCamera(this.data, config);
     this.childrenCards = []; this.tabs = []; this.selected = 0;
@@ -143,8 +155,9 @@ export class FlatwhiteCameraCard extends HTMLElement {
   }
 
   private onVisibility = () => this.update();
-  private eid(domain: string, suffix: string) { return this.config.prefix ? `${domain}.${this.config.prefix}_${suffix}` : ''; }
-  private e(domain: string, suffix: string): Entity | undefined { const id = this.eid(domain, suffix); return id ? this.data?.states[id] : undefined; }
+  /** A control's entity: the one mapped in `entities`, else the Tapo name the prefix gives. */
+  private eid(key: CameraKey) { const mapped = this.config.entities?.[key]; return mapped !== undefined ? mapped : this.config.prefix ? `${CAMERA[key][0]}.${this.config.prefix}_${CAMERA[key][1]}` : ''; }
+  private e(key: CameraKey): Entity | undefined { const id = this.eid(key); return id ? this.data?.states[id] : undefined; }
 
   private applyAppearance() {
     const card = this.nodes.card;
@@ -173,8 +186,8 @@ export class FlatwhiteCameraCard extends HTMLElement {
     (this.nodes.privacy as HTMLButtonElement).type = 'button';
     this.nodes.privacy.append(icon('mdi:eye-off-outline'), el('span', 'privacy-label'));
     this.nodes.privacy.addEventListener('click', () => {
-      const on = this.e('switch', 'privacy')?.state === 'on';
-      void this.call('privacy', 'switch', on ? 'turn_off' : 'turn_on', { entity_id: this.eid('switch', 'privacy') });
+      const on = this.e('privacy')?.state === 'on';
+      void this.call('privacy', 'switch', on ? 'turn_off' : 'turn_on', { entity_id: this.eid('privacy') });
     });
     head.append(titles, this.nodes.privacy);
 
@@ -199,7 +212,7 @@ export class FlatwhiteCameraCard extends HTMLElement {
       b.title = label;
       b.dataset.dir = dir;
       b.append(icon(glyph));
-      b.addEventListener('click', () => void this.call(`move-${dir}`, 'button', 'press', { entity_id: this.eid('button', `move_${dir}`) }));
+      b.addEventListener('click', () => void this.call(`move-${dir}`, 'button', 'press', { entity_id: this.eid(dir) }));
       this.moveButtons.push(b);
       pad.append(b);
     }
@@ -216,7 +229,7 @@ export class FlatwhiteCameraCard extends HTMLElement {
       const option = preset.value;
       if (!option) return;
       preset.value = '';
-      void this.call('preset', 'select', 'select_option', { entity_id: this.eid('select', 'move_to_preset'), option });
+      void this.call('preset', 'select', 'select_option', { entity_id: this.eid('preset'), option });
     });
     presetField.append(preset);
     this.nodes.presetField = presetField;
@@ -306,9 +319,9 @@ export class FlatwhiteCameraCard extends HTMLElement {
   }
 
   private async setDetect(value: Detect) {
-    const person = this.e('select', 'person_detection');
-    const pet = this.e('select', 'pet_detection');
-    const motion = this.e('select', 'motion_detection');
+    const person = this.e('person');
+    const pet = this.e('pet');
+    const motion = this.e('motion');
     const before = sensitivities();
     const want = (entity: Entity | undefined, on: boolean) => entity ? [{ entity_id: entity.entity_id, option: on ? onOption(entity, before[entity.entity_id]) : 'off', state: entity.state }] : [];
     // People / pets / both choose the AI detections and keep motion on; off turns every detection off, motion included.
@@ -398,7 +411,7 @@ export class FlatwhiteCameraCard extends HTMLElement {
     const n = this.nodes;
     const cam = this.data.states[this.config.entity];
     const online = connected(this.data) && !!cam && cam.state !== 'unavailable';
-    const privacyEntity = this.e('switch', 'privacy');
+    const privacyEntity = this.e('privacy');
     const privacy = privacyEntity?.state === 'on';
     const events = cameraEvents(this.data, this.config);
 
@@ -427,7 +440,7 @@ export class FlatwhiteCameraCard extends HTMLElement {
     // Pan / tilt: only the directions the camera has; none while private (the camera ignores them).
     let moves = 0;
     for (const b of this.moveButtons) {
-      const has = !!this.e('button', `move_${b.dataset.dir}`);
+      const has = !!this.e(b.dataset.dir as CameraKey);
       b.hidden = !has;
       if (has) moves++;
       b.disabled = !online || privacy || (!!this.busy && this.busy !== `move-${b.dataset.dir}`);
@@ -435,7 +448,7 @@ export class FlatwhiteCameraCard extends HTMLElement {
     }
     n.pad.hidden = !moves;
 
-    const preset = this.e('select', 'move_to_preset');
+    const preset = this.e('preset');
     const presets: string[] = Array.isArray(preset?.attributes.options) ? preset!.attributes.options : [];
     n.presetField.hidden = !presets.length;
     setChildren(n.preset, presets.join('\u0000'), () => {
@@ -445,8 +458,8 @@ export class FlatwhiteCameraCard extends HTMLElement {
     });
     (n.preset as HTMLSelectElement).disabled = !online || privacy || !!this.busy;
 
-    const person = this.e('select', 'person_detection');
-    const pet = this.e('select', 'pet_detection');
+    const person = this.e('person');
+    const pet = this.e('pet');
     n.detect.hidden = !person || !pet;
     const current = detectState(person?.state, pet?.state);
     for (const { value, button: b } of this.detectButtons) {

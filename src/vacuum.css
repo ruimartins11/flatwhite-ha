@@ -87,9 +87,11 @@ h3 { margin: 0; font-size: 14px; font-weight: 650; }
 }
 .progress[hidden] { display: none; }
 
+.rooms-box { display: grid; gap: 8px; min-width: 0; }
 .rooms-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 26px; }
 .hint { font-size: 13px; font-weight: 600; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rooms { display: flex; flex-wrap: wrap; gap: 7px; }
+.rooms[hidden] { display: none; }
 .room {
   display: inline-flex; align-items: center; gap: 6px;
   border: 1px solid transparent; border-radius: 999px; padding: 7px 12px 7px 9px;
@@ -101,6 +103,7 @@ h3 { margin: 0; font-size: 14px; font-weight: 650; }
 .room ha-icon { --mdc-icon-size: 16px; }
 
 .modes { display: flex; gap: 6px; background: var(--well); border-radius: 14px; padding: 4px; }
+.modes[hidden] { display: none; }
 .mode {
   flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   border: 0; border-radius: 10px; padding: 7px 6px; font-size: 12px; font-weight: 600;

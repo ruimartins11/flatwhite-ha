@@ -2,51 +2,51 @@ import { el, icon, connected, emitError, readable, setChildren, setText, type Ha
 import css from './vacuum.css' with { type: 'text' };
 import glass from './glass.css' with { type: 'text' };
 import { photo as photoUrl, bindPhoto } from './photos';
+import { bindVacuum, calibration, cleanCall, currentRooms, fill, floorPlansFor, mapRooms, parseRooms, readVacuum, type Calibration, type MapRoom, type ServiceCall, type VacuumBinding, type VacuumConfig, type VacuumKey, type VacuumRoom } from './vacuum-entities';
 
 /**
- * Robot vacuum card (Dreame / Mova via the dreame_vacuum integration):
- * live map, status and battery, room picking for targeted cleans,
+ * Robot vacuum card: live map, status and battery, room picking for targeted cleans,
  * start / pause / dock and the cleaning mode.
- * Companion entities are derived from the vacuum's object id.
+ *
+ * It works with any vacuum entity. Which entities supply the map, battery, current room and
+ * settings is worked out by `bindVacuum` (Dreame and Roborock are known; anything on the vacuum's
+ * device is tried) and can be set by hand with `entities:`, `map:`, `rooms:` and `clean_rooms:`.
  */
-export interface VacuumConfig {
-  type?: string;
-  entity: string;
-  name?: string;
-}
+export { parseRooms };
+export type { VacuumConfig };
 
-interface Room { id: number; name: string; icon?: string }
-
-const SETTINGS: { key: string; label: string; glyph: string; names: Record<string, string> }[] = [
-  { key: 'suction_level', label: 'Suction', glyph: 'mdi:fan', names: { quiet: 'Quiet', standard: 'Standard', strong: 'Strong', turbo: 'Turbo' } },
-  { key: 'mop_pad_humidity', label: 'Water', glyph: 'mdi:water-outline', names: { slightly_dry: 'Slightly dry', moist: 'Moist', wet: 'Wet' } },
-  { key: 'cleaning_route', label: 'Route', glyph: 'mdi:vector-polyline', names: { quick: 'Quick', standard: 'Standard', intensive: 'Intensive', deep: 'Deep' } },
+type SettingKey = 'suction' | 'water' | 'route';
+const SETTINGS: { key: SettingKey; label: string; glyph: string; names: Record<string, string> }[] = [
+  { key: 'suction', label: 'Suction', glyph: 'mdi:fan', names: { off: 'Off', quiet: 'Quiet', standard: 'Standard', balanced: 'Balanced', strong: 'Strong', turbo: 'Turbo', max: 'Max', max_plus: 'Max+', smart_mode: 'Smart' } },
+  { key: 'water', label: 'Water', glyph: 'mdi:water-outline', names: { off: 'Off', slightly_dry: 'Slightly dry', moist: 'Moist', wet: 'Wet', low: 'Low', mild: 'Mild', medium: 'Medium', moderate: 'Moderate', high: 'High', intense: 'Intense', smart_mode: 'Smart' } },
+  { key: 'route', label: 'Route', glyph: 'mdi:vector-polyline', names: { quick: 'Quick', standard: 'Standard', intensive: 'Intensive', deep: 'Deep', deep_plus: 'Deep+', fast: 'Fast' } },
 ];
-const MODES: { value: string; label: string; glyph: string }[] = [
-  { value: 'sweeping', label: 'Vacuum', glyph: 'mdi:broom' },
-  { value: 'mopping', label: 'Mop', glyph: 'mdi:water' },
-  { value: 'sweeping_and_mopping', label: 'Both', glyph: 'mdi:broom' },
-  { value: 'mopping_after_sweeping', label: 'Then mop', glyph: 'mdi:water-plus' },
+const optionLabel = (names: Record<string, string>, option: string) => names[option] ?? option.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+/**
+ * The cleaning modes a vacuum can offer. Dreame calls them `sweeping`, `mopping` …; Roborock's select says
+ * `vacuum`, `mop` and `vac_and_mop`. A button stands for whichever of its names the vacuum's select has.
+ */
+const MODES: { value: string; names: string[]; label: string; glyph: string }[] = [
+  { value: 'sweeping', names: ['sweeping', 'vacuum', 'sweep'], label: 'Vacuum', glyph: 'mdi:broom' },
+  { value: 'mopping', names: ['mopping', 'mop'], label: 'Mop', glyph: 'mdi:water' },
+  { value: 'sweeping_and_mopping', names: ['sweeping_and_mopping', 'vac_and_mop', 'vacuum_and_mop', 'sweep_and_mop'], label: 'Both', glyph: 'mdi:broom' },
+  { value: 'mopping_after_sweeping', names: ['mopping_after_sweeping', 'mop_after_vacuum'], label: 'Then mop', glyph: 'mdi:water-plus' },
 ];
+/** The option of this vacuum's select that a mode stands for, if it has one. */
+const optionOf = (mode: (typeof MODES)[number], options: string[]) => mode.names.find((name) => options.includes(name));
 
 const STATUS: Record<string, string> = {
   docked: 'Docked', cleaning: 'Cleaning', paused: 'Paused', returning: 'Heading home',
   idle: 'Idle', error: 'Needs attention', unavailable: 'Unavailable',
 };
 
-/** The integration exposes rooms as a Python-repr string; turn it into data without eval. */
-export function parseRooms(value: unknown): Room[] {
-  let data: any = value;
-  if (typeof value === 'string') {
-    try {
-      data = JSON.parse(value.replace(/'/g, '"').replace(/\bTrue\b/g, 'true').replace(/\bFalse\b/g, 'false').replace(/\bNone\b/g, 'null'));
-    } catch { return []; }
-  }
-  if (!data || typeof data !== 'object') return [];
-  const list = Array.isArray(data) ? data : (Object.values(data)[0] as unknown[] | undefined) ?? [];
-  return (list as any[])
-    .filter((r) => r && typeof r.id === 'number' && typeof r.name === 'string')
-    .map((r) => ({ id: r.id, name: r.name, icon: r.icon }));
+/** Whether a sensor has a value to show. */
+const has = (state?: string) => !!state && state !== 'unknown' && state !== 'unavailable';
+/** Minutes, from a duration sensor in whatever unit the integration chose. */
+function minutes(state: string, unit?: string) {
+  const value = Number(state);
+  if (!Number.isFinite(value)) return state;
+  return String(unit === 's' ? Math.round(value / 60) : unit === 'h' ? Math.round(value * 60) : state);
 }
 
 export class FlatwhiteVacuumCard extends HTMLElement {
@@ -54,18 +54,21 @@ export class FlatwhiteVacuumCard extends HTMLElement {
   private config: VacuumConfig = { entity: '' };
   private data?: Hass;
   private nodes: Record<string, HTMLElement> = {};
-  private roomChips = new Map<number, HTMLButtonElement>();
+  private roomPins = new Map<string, HTMLButtonElement>();
+  private roomChips: { room: VacuumRoom; button: HTMLButtonElement }[] = [];
   private modeButtons = new Map<string, HTMLButtonElement>();
-  private selected = new Set<number>();
+  private selected = new Set<number | string>();
   private busy = false;
   private mapSrc = '';
+  /** Where this vacuum's entities are, worked out on every update. */
+  private bound: VacuumBinding = { profile: 'dreame', ids: {} };
+  private cleaning?: ServiceCall;
 
   static get observedAttributes() { return ['appearance']; }
   attributeChangedCallback() { this.applyAppearance(); }
 
   setConfig(config: VacuumConfig) {
-    if (!config.entity?.startsWith('vacuum.')) throw new Error('Select a vacuum entity.');
-    this.config = { ...config };
+    this.config = readVacuum(config, '');
     this.build();
     this.update();
   }
@@ -78,9 +81,10 @@ export class FlatwhiteVacuumCard extends HTMLElement {
     return { entity: Object.keys(hass.states).find((id) => id.startsWith('vacuum.')) || 'vacuum.robot' };
   }
 
-  private get object() { return this.config.entity.split('.')[1] ?? ''; }
-  private e(domain: string, suffix = ''): Entity | undefined {
-    return this.data?.states[suffix ? `${domain}.${this.object}_${suffix}` : this.config.entity];
+  private get vac(): Entity | undefined { return this.data?.states[this.config.entity]; }
+  private e(key: VacuumKey): Entity | undefined {
+    const id = this.bound.ids[key];
+    return id ? this.data?.states[id] : undefined;
   }
 
   private applyAppearance() {
@@ -135,6 +139,13 @@ export class FlatwhiteVacuumCard extends HTMLElement {
     (this.nodes.clear as HTMLButtonElement).type = 'button';
     this.nodes.clear.addEventListener('click', () => { this.selected.clear(); this.update(); });
     roomsHead.append(this.nodes.roomsHint, this.nodes.clear);
+    // Rooms the map has no geometry for (most integrations) are picked from a list instead of on the map.
+    this.nodes.chips = el('div', 'rooms');
+    this.nodes.chips.setAttribute('role', 'group');
+    this.nodes.chips.setAttribute('aria-label', 'Rooms to clean');
+    this.nodes.chips.hidden = true;
+    const roomsBox = el('div', 'rooms-box');
+    roomsBox.append(roomsHead, this.nodes.chips);
 
     const modes = el('div', 'modes');
     modes.setAttribute('role', 'radiogroup');
@@ -144,7 +155,7 @@ export class FlatwhiteVacuumCard extends HTMLElement {
       b.type = 'button';
       b.setAttribute('role', 'radio');
       b.append(icon(m.glyph), el('span', '', m.label));
-      b.addEventListener('click', () => void this.setMode(m.value));
+      b.addEventListener('click', () => void this.setMode(m));
       modes.append(b);
       this.modeButtons.set(m.value, b);
     }
@@ -180,19 +191,19 @@ export class FlatwhiteVacuumCard extends HTMLElement {
     this.nodes.error.setAttribute('role', 'alert');
     this.nodes.error.hidden = true;
 
-    card.append(head, map, roomsHead, modes, settings, actions, this.nodes.error);
+    card.append(head, map, roomsBox, modes, settings, actions, this.nodes.error);
     this.root.replaceChildren(style, card);
     this.applyAppearance();
   }
 
-  private async call(domain: string, service: string, data: Record<string, unknown>) {
+  private async call(domain: string, service: string, data: Record<string, unknown>, done?: () => void) {
     if (this.busy || !this.data) return;
     this.busy = true;
     this.setError('');
     this.update();
     try {
       await this.data.callService(domain, service, data);
-      if (domain === 'dreame_vacuum') this.selected.clear();
+      done?.();
     } catch (err) {
       const message = `The vacuum didn't respond: ${(err as Error)?.message || 'try again'}`;
       this.setError(message);
@@ -204,27 +215,47 @@ export class FlatwhiteVacuumCard extends HTMLElement {
   }
 
   private primary() {
-    const state = this.e('vacuum')?.state;
+    const state = this.vac?.state;
     if (state === 'cleaning') return this.call('vacuum', 'pause', { entity_id: this.config.entity });
     if (state === 'paused') return this.call('vacuum', 'start', { entity_id: this.config.entity });
-    if (this.selected.size) {
-      return this.call('dreame_vacuum', 'vacuum_clean_segment', { entity_id: this.config.entity, segments: [...this.selected] });
+    if (this.selected.size && this.cleaning) {
+      // The picked rooms go wherever the integration wants them: `{rooms}` in the service's data stands for their ids.
+      const [domain, service] = this.cleaning.service.split('.');
+      const data = fill(this.cleaning.data ?? {}, { rooms: [...this.selected], entity_id: this.config.entity }) as Record<string, unknown>;
+      // The vacuum's own services are about this vacuum; anything else (a script, MQTT) gets exactly the data that was written.
+      const own = domain === 'vacuum' || domain === this.bound.platform;
+      return this.call(domain, service, own ? { entity_id: this.config.entity, ...data } : data, () => this.selected.clear());
     }
     return this.call('vacuum', 'start', { entity_id: this.config.entity });
   }
 
   private settingButtons = new Map<string, HTMLButtonElement>();
 
-  private stepSetting(key: string) {
-    const ent = this.e('select', key);
-    const opts: string[] = (ent?.attributes.options ?? []).filter((o: string) => o !== 'unavailable');
-    if (!ent || !opts.length) return;
-    const next = opts[(opts.indexOf(ent.state) + 1) % opts.length];
-    return this.call('select', 'select_option', { entity_id: `select.${this.object}_${key}`, option: next });
+  /** What a setting offers and its state: a select entity, or for suction the vacuum's own fan speed. */
+  private choice(key: SettingKey): { options: string[]; value: string; entity?: string; busy: boolean } | undefined {
+    const entity = this.bound.ids[key];
+    const ent = this.e(key);
+    if (ent) return { options: (ent.attributes.options ?? []).filter((o: string) => o !== 'unavailable'), value: ent.state, entity, busy: ent.state === 'unavailable' };
+    const speeds = this.vac?.attributes.fan_speed_list;
+    if (key === 'suction' && entity === undefined && Array.isArray(speeds) && speeds.length) {
+      return { options: speeds.map(String), value: String(this.vac!.attributes.fan_speed ?? ''), busy: false };
+    }
+    return undefined;
   }
 
-  private setMode(value: string) {
-    return this.call('select', 'select_option', { entity_id: `select.${this.object}_cleaning_mode`, option: value });
+  private stepSetting(key: SettingKey) {
+    const choice = this.choice(key);
+    if (!choice?.options.length) return;
+    const next = choice.options[(choice.options.indexOf(choice.value) + 1) % choice.options.length];
+    return choice.entity
+      ? this.call('select', 'select_option', { entity_id: choice.entity, option: next })
+      : this.call('vacuum', 'set_fan_speed', { entity_id: this.config.entity, fan_speed: next });
+  }
+
+  private setMode(mode: (typeof MODES)[number]) {
+    const entity = this.bound.ids.mode;
+    const option = optionOf(mode, this.e('mode')?.attributes.options ?? []);
+    return entity && option ? this.call('select', 'select_option', { entity_id: entity, option }) : undefined;
   }
 
   private setError(message: string) {
@@ -236,18 +267,6 @@ export class FlatwhiteVacuumCard extends HTMLElement {
   private resize?: ResizeObserver;
   private mapRooms: MapRoom[] = [];
   private calib?: Calibration;
-
-  /** Rooms from the map camera (bounds and centre in vacuum coordinates), joined with names from the vacuum. */
-  private readMapRooms(rooms: Room[]) {
-    const cam = this.data?.states[`camera.${this.object}_map`];
-    const raw = cam?.attributes.rooms as Record<string, { room_id: number; name?: string; icon?: string; x: number; y: number; x0: number; y0: number; x1: number; y1: number }> | undefined;
-    this.calib = calibration(cam?.attributes.calibration_points);
-    const names = new Map(rooms.map((r) => [r.id, r]));
-    this.mapRooms = raw ? Object.values(raw).filter((r) => Number.isFinite(r.x)).map((r) => ({
-      id: r.room_id, name: names.get(r.room_id)?.name ?? r.name ?? `Room ${r.room_id}`, icon: names.get(r.room_id)?.icon ?? r.icon ?? 'mdi:floor-plan',
-      x: r.x, y: r.y, x0: Math.min(r.x0, r.x1), x1: Math.max(r.x0, r.x1), y0: Math.min(r.y0, r.y1), y1: Math.max(r.y0, r.y1),
-    })) : [];
-  }
 
   /** Zoom the map image to the flat's footprint and place the room targets on it. */
   private layoutMap() {
@@ -268,7 +287,7 @@ export class FlatwhiteVacuumCard extends HTMLElement {
     Object.assign(img.style, { width: `${img.naturalWidth * k}px`, height: `${img.naturalHeight * k}px`, left: `${ox}px`, top: `${oy}px` });
     this.mapScale = { k, ox, oy };
     for (const r of this.mapRooms) {
-      const pin = this.roomChips.get(r.id);
+      const pin = this.roomPins.get(String(r.id));
       if (!pin || !this.calib) continue;
       const p = this.calib.toImage(r.x, r.y);
       pin.style.left = `${ox + p.x * k}px`;
@@ -290,19 +309,28 @@ export class FlatwhiteVacuumCard extends HTMLElement {
     this.toggleRoom(hit.id);
   }
 
-  private toggleRoom(id: number) {
+  private toggleRoom(id: number | string) {
     if (this.selected.has(id)) this.selected.delete(id); else this.selected.add(id);
     this.update();
   }
 
-  private renderRooms(rooms: Room[], current: string, locked: boolean) {
-    this.readMapRooms(rooms);
-    const list = this.mapRooms.length && this.calib ? this.mapRooms : [];
-    const ids = new Set(list.map((r) => r.id));
-    for (const [id, pin] of this.roomChips) if (!ids.has(id)) { pin.remove(); this.roomChips.delete(id); }
-    for (const id of [...this.selected]) if (!rooms.some((r) => r.id === id)) this.selected.delete(id);
-    for (const room of list) {
-      let pin = this.roomChips.get(room.id);
+  /**
+   * Rooms to pick from. Pins sit on the map where the map entity reports where each room is; every
+   * other room is a chip in a list. Without a way to clean chosen rooms (the integration isn't known
+   * and no `clean_rooms` was given) rooms are not offered, rather than offered and then failing.
+   */
+  private renderRooms(rooms: VacuumRoom[], geometry: MapRoom[], current: string, locked: boolean) {
+    const known = new Map(rooms.map((r) => [String(r.id), r]));
+    const pickable = !!this.cleaning;
+    const pins = pickable && this.calib ? geometry.map((r) => ({ ...r, name: known.get(String(r.id))?.name ?? r.name, icon: known.get(String(r.id))?.icon ?? r.icon })) : [];
+    this.mapRooms = pins;
+    const chips = pickable && !pins.length ? rooms : [];
+    for (const id of [...this.selected]) if (!known.has(String(id)) && !pins.some((r) => r.id === id)) this.selected.delete(id);
+
+    const ids = new Set(pins.map((r) => String(r.id)));
+    for (const [id, pin] of this.roomPins) if (!ids.has(id)) { pin.remove(); this.roomPins.delete(id); }
+    for (const room of pins) {
+      let pin = this.roomPins.get(String(room.id));
       if (!pin) {
         pin = el('button', 'pin');
         pin.type = 'button';
@@ -312,82 +340,119 @@ export class FlatwhiteVacuumCard extends HTMLElement {
         pin.append(dot, el('span', 'pin-label', room.name));
         pin.addEventListener('click', () => this.toggleRoom(room.id));
         this.nodes.rooms.append(pin);
-        this.roomChips.set(room.id, pin);
+        this.roomPins.set(String(room.id), pin);
       }
-      const on = this.selected.has(room.id);
-      pin.classList.toggle('selected', on);
-      pin.classList.toggle('here', !!current && current === room.name);
-      pin.setAttribute('aria-pressed', String(on));
-      pin.setAttribute('aria-label', `${room.name}${on ? ', selected' : ''}`);
-      pin.disabled = locked;
+      this.mark(pin, room, current, locked);
     }
+
+    const signature = chips.map((r) => `${r.id}:${r.name}:${r.icon ?? ''}`).join('|');
+    if (this.nodes.chips.dataset.signature !== signature) {
+      this.nodes.chips.dataset.signature = signature;
+      this.roomChips = chips.map((room) => {
+        const button = el('button', 'room');
+        button.type = 'button';
+        button.append(icon(room.icon || 'mdi:floor-plan'), el('span', '', room.name));
+        button.addEventListener('click', () => this.toggleRoom(room.id));
+        return { room, button };
+      });
+      this.nodes.chips.replaceChildren(...this.roomChips.map((c) => c.button));
+    }
+    this.nodes.chips.hidden = !chips.length;
+    for (const { room, button } of this.roomChips) this.mark(button, room, current, locked);
+
     this.nodes.card.classList.toggle('locked', locked);
     this.layoutMap();
+  }
+
+  /** A room's picked state, whether the robot is in it now, and whether it can be touched. */
+  private mark(button: HTMLButtonElement, room: VacuumRoom, current: string, locked: boolean) {
+    const on = this.selected.has(room.id);
+    button.classList.toggle('selected', on);
+    button.classList.toggle('here', !!current && current === room.name);
+    button.setAttribute('aria-pressed', String(on));
+    button.setAttribute('aria-label', `${room.name}${on ? ', selected' : ''}`);
+    button.disabled = locked;
   }
 
   private update() {
     if (!this.nodes.card || !this.data) return;
     const n = this.nodes;
-    const vac = this.e('vacuum');
+    this.bound = bindVacuum(this.data, this.config);
+    this.cleaning = cleanCall(this.config, this.bound, this.data);
+    const vac = this.vac;
     const state = vac?.state ?? 'unavailable';
-    const battery = Number.parseFloat(this.e('sensor', 'battery_level')?.state ?? vac?.attributes.battery_level ?? '');
-    const charging = this.e('binary_sensor', 'charging_state')?.state === 'on';
-    const current = this.e('sensor', 'current_room')?.state ?? '';
+    const battery = [this.e('battery')?.state, vac?.attributes.battery_level].map((v) => Number.parseFloat(v ?? '')).find(Number.isFinite) ?? NaN;
+    const charging = this.e('charging')?.state === 'on';
+    const current = this.e('room')?.state ?? '';
     const running = state === 'cleaning' || state === 'returning';
     const paused = state === 'paused';
 
     setText(n.name, this.config.name || 'Robot vacuum');
-    const where = state === 'cleaning' && current && current !== 'unknown' ? ` · ${current}` : '';
+    const where = state === 'cleaning' && has(current) ? ` · ${current}` : '';
     setText(n.status, (STATUS[state] ?? readable(state)) + where);
     setText(n.battery, Number.isFinite(battery) ? `${Math.round(battery)}%${charging ? ' ⚡' : ''}` : '');
     n.battery.hidden = !Number.isFinite(battery);
 
-    // Map: the camera's signed URL changes with every new frame; only reload when it does.
-    const cam = this.data.states[`camera.${this.object}_map`];
+    // Map: an image or camera entity. Its picture's signed URL changes with every new frame; only reload when it does.
+    const cam = this.e('map');
     const pic: string = cam?.attributes.entity_picture ?? '';
     const src = !pic ? '' : pic.startsWith('data:') ? pic : `${pic}${pic.includes('?') ? '&' : '?'}t=${encodeURIComponent(cam!.state)}`;
     if (src !== this.mapSrc) { this.mapSrc = src; (n.map as HTMLImageElement).src = src || ''; }
     n.map.hidden = !src;
     n.mapEmpty.hidden = !!src;
 
-    const area = this.e('sensor', 'cleaned_area')?.state;
-    const time = this.e('sensor', 'cleaning_time')?.state;
-    const bits = running || paused ? [area && area !== 'unknown' ? `${area} m²` : '', time && time !== 'unknown' ? `${time} min` : ''].filter(Boolean) : [];
+    const area = this.e('area'), time = this.e('time');
+    const bits = running || paused ? [
+      has(area?.state) ? `${area!.state} ${area!.attributes.unit_of_measurement ?? 'm²'}` : '',
+      has(time?.state) ? `${minutes(time!.state, time!.attributes.unit_of_measurement)} min` : '',
+    ].filter(Boolean) : [];
     setText(n.progress, bits.join(' · '));
     n.progress.hidden = !bits.length;
 
-    const rooms = parseRooms(vac?.attributes.rooms);
-    this.renderRooms(rooms, current, running || this.busy);
-    const picked = rooms.filter((r) => this.selected.has(r.id)).map((r) => r.name);
-    setText(n.roomsHint, picked.length ? picked.join(', ') : this.mapRooms.length ? 'Tap rooms on the map to clean just those' : '');
+    // Rooms, from the YAML, the vacuum, the integration's service (Roborock) or the map itself, in that order.
+    const geometry = mapRooms(cam?.attributes.rooms);
+    this.calib = calibration(cam?.attributes.calibration_points);
+    let rooms: VacuumRoom[] = this.config.rooms ?? parseRooms(vac?.attributes.rooms);
+    if (!rooms.length && this.bound.profile === 'roborock') rooms = currentRooms(floorPlansFor(this.data, this.config.entity, () => this.update()), this.e('selected_map')?.state);
+    if (!rooms.length) rooms = geometry.map(({ id, name, icon }) => ({ id, name, icon }));
+    this.renderRooms(rooms, geometry, current, running || this.busy);
+    const everyRoom = [...rooms, ...this.mapRooms.filter((p) => !rooms.some((r) => String(r.id) === String(p.id)))];
+    const picked = everyRoom.filter((r) => this.selected.has(r.id)).map((r) => r.name);
+    setText(n.roomsHint, picked.length ? picked.join(', ') : this.mapRooms.length ? 'Tap rooms on the map to clean just those' : this.roomChips.length ? 'Choose rooms to clean just those' : '');
     n.clear.hidden = !picked.length;
 
-    const mode = this.e('select', 'cleaning_mode')?.state ?? '';
-    const options: string[] = this.e('select', 'cleaning_mode')?.attributes.options ?? MODES.map((m) => m.value);
-    for (const [value, b] of this.modeButtons) {
-      b.hidden = !options.includes(value);
-      b.classList.toggle('selected', mode === value);
-      b.setAttribute('aria-checked', String(mode === value));
+    // The cleaning mode is an extra only some integrations have: without a select that has modes this card knows, the buttons aren't shown.
+    const modeEntity = this.e('mode');
+    const options: string[] = modeEntity?.attributes.options ?? [];
+    const activeMode = MODES.find((m) => optionOf(m, [modeEntity?.state ?? '']));
+    let offered = 0;
+    for (const m of MODES) {
+      const b = this.modeButtons.get(m.value)!;
+      b.hidden = !optionOf(m, options);
+      if (!b.hidden) offered++;
+      b.classList.toggle('selected', activeMode === m);
+      b.setAttribute('aria-checked', String(activeMode === m));
       b.disabled = running || this.busy || !connected(this.data);
     }
+    n.modes.hidden = !offered;
 
-    const sweeps = mode !== 'mopping';
-    const mops = mode !== 'sweeping';
+    const sweeps = activeMode?.value !== 'mopping';
+    const mops = activeMode?.value !== 'sweeping';
     for (const st of SETTINGS) {
       const b = this.settingButtons.get(st.key)!;
-      const ent = this.e('select', st.key);
-      const opts: string[] = (ent?.attributes.options ?? []).filter((o: string) => o !== 'unavailable');
-      const i = opts.indexOf(ent?.state ?? '');
-      const relevant = st.key === 'suction_level' ? sweeps : st.key === 'mop_pad_humidity' ? mops : true;
-      b.hidden = !ent || !opts.length || !relevant;
-      const value = i >= 0 ? (st.names[opts[i]] ?? opts[i].replace(/_/g, ' ')) : '–';
+      const choice = this.choice(st.key);
+      const opts = choice?.options ?? [];
+      const i = opts.indexOf(choice?.value ?? '');
+      const relevant = st.key === 'suction' ? sweeps : st.key === 'water' ? mops : true;
+      b.hidden = !choice || !opts.length || !relevant;
+      const value = i >= 0 ? optionLabel(st.names, opts[i]) : '–';
       setText(b.querySelector('.setting-value')!, value);
       const bars = b.querySelector('.bars') as HTMLElement;
       if (bars.childElementCount !== opts.length) bars.replaceChildren(...opts.map(() => el('i')));
       [...bars.children].forEach((bar, k) => bar.classList.toggle('on', k <= i));
       const next = opts.length ? opts[(i + 1) % opts.length] : '';
-      b.setAttribute('aria-label', `${st.label}: ${value}. Change to ${st.names[next] ?? next.replace(/_/g, ' ')}`);
-      b.disabled = this.busy || !connected(this.data) || ent?.state === 'unavailable';
+      b.setAttribute('aria-label', `${st.label}: ${value}. Change to ${optionLabel(st.names, next)}`);
+      b.disabled = this.busy || !connected(this.data) || !!choice?.busy;
     }
     n.settings.hidden = [...this.settingButtons.values()].every((b) => b.hidden);
 
@@ -400,34 +465,13 @@ export class FlatwhiteVacuumCard extends HTMLElement {
     (n.dock as HTMLButtonElement).disabled = this.busy || !connected(this.data) || state === 'docked' || state === 'returning';
 
     // What the robot itself reports (water tank dry, bin full …): a chip with an icon under the status, not an error line.
-    const report = this.e('sensor', 'error')?.state.trim();
+    const report = this.e('error')?.state.trim();
     const issue = report && !/^(?:no[ _-]?errors?|none|ok|0|unknown|unavailable)$/i.test(report)
       ? readable(report)
       : '';
     setChildren(n.issue, issue, () => issue ? [icon(issueIcon(issue)), el('span', '', issue)] : []);
     n.issue.hidden = !issue;
   }
-}
-
-interface MapRoom { id: number; name: string; icon: string; x: number; y: number; x0: number; x1: number; y0: number; y1: number; }
-interface Calibration { toImage(x: number, y: number): { x: number; y: number }; toVacuum(x: number, y: number): { x: number; y: number }; }
-
-/** Affine transform from the integration's three calibration points (vacuum mm ↔ map image pixels). */
-function calibration(points: unknown): Calibration | undefined {
-  if (!Array.isArray(points) || points.length < 3) return undefined;
-  const [p0, p1, p2] = points as { vacuum: { x: number; y: number }; map: { x: number; y: number } }[];
-  const dx1 = p1.vacuum.x - p0.vacuum.x, dy2 = p2.vacuum.y - p0.vacuum.y;
-  if (!dx1 || !dy2) return undefined;
-  const a = (p1.map.x - p0.map.x) / dx1, c = (p1.map.y - p0.map.y) / dx1;
-  const b = (p2.map.x - p0.map.x) / dy2, d = (p2.map.y - p0.map.y) / dy2;
-  const det = a * d - b * c;
-  return {
-    toImage: (x, y) => ({ x: p0.map.x + a * (x - p0.vacuum.x) + b * (y - p0.vacuum.y), y: p0.map.y + c * (x - p0.vacuum.x) + d * (y - p0.vacuum.y) }),
-    toVacuum: (mx, my) => {
-      const u = mx - p0.map.x, w = my - p0.map.y;
-      return { x: p0.vacuum.x + (d * u - b * w) / det, y: p0.vacuum.y + (-c * u + a * w) / det };
-    },
-  };
 }
 
 const ISSUE_ICONS: [RegExp, string][] = [

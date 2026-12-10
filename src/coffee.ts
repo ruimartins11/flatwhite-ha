@@ -1,14 +1,17 @@
 import { photo as photoUrl, hasPhoto, bindPhoto } from './photos';
 import { MODEL_COLOURS, MODEL_LABELS, COLOUR_LABELS, detectModel, resolveColour, type MachineModel } from './lamarzocco/models';
-import { resolveBindings, type RegistryItem } from './lamarzocco/bindings';
+import { resolveBindings, BINDING_KEYS, type RegistryItem, type CoffeeKey } from './lamarzocco/bindings';
 import { validState,parseTime,boilerState,boilerIndicator,waterTankStatus,countdown,shotTime } from './lamarzocco/state';
 import { el,icon,button,connected,loadPrefs,savePrefs,setText,type Hass } from './types';
 import css from './coffee.css' with {type:'text'};
 import glass from './glass.css' with { type: 'text' };
-export interface CoffeeConfig {type?:string;entity:string;model?:'auto'|MachineModel;finish?:string;style?:'signature'|'glass';title?:string;}
+import { readEntities, type EntityMap } from './entities';
+export const COFFEE_KEYS = Object.keys(BINDING_KEYS) as CoffeeKey[];
+/** `entities` points any part of the machine at the entity that provides it, when the registry can't tell which one it is. */
+export interface CoffeeConfig {type?:string;entity:string;model?:'auto'|MachineModel;finish?:string;style?:'signature'|'glass';title?:string;entities?:EntityMap<CoffeeKey>;}
 export class FlatwhiteCoffeeCard extends HTMLElement {
   private root=this.attachShadow({mode:'open'});private config:CoffeeConfig={entity:''};private data?:Hass;private registry:RegistryItem[]=[];private registryLoaded=false;private loadingRegistry=false;private preferences:Record<string,string>={};private pending=false;private error='';private timer?:ReturnType<typeof setInterval>;private nodes:Record<string,HTMLElement>={};private levels:HTMLButtonElement[]=[];private modelSelect?:HTMLSelectElement;private finishSelect?:HTMLSelectElement;private styleSelect?:HTMLSelectElement;private sheet?:HTMLDialogElement;
-  setConfig(config:CoffeeConfig){if(!config.entity?.startsWith('switch.'))throw new Error('Select the La Marzocco power switch.');const changed=this.config.entity!==config.entity;this.config={...config};if(changed){this.preferences=loadPrefs('flatwhite-coffee:'+config.entity);this.registryLoaded=false;this.registry=[];}this.ensureDOM();this.update();}
+  setConfig(config:CoffeeConfig){if(!config.entity?.startsWith('switch.'))throw new Error('Select the La Marzocco power switch.');const changed=this.config.entity!==config.entity;this.config={...config,entities:readEntities(config.entities,COFFEE_KEYS,'entities')};if(changed){this.preferences=loadPrefs('flatwhite-coffee:'+config.entity);this.registryLoaded=false;this.registry=[];}this.ensureDOM();this.update();}
   set hass(value:Hass){this.data=value;this.ensureDOM();this.loadRegistry();this.update();}
   get hass(){return this.data as Hass;}
   connectedCallback(){this.ensureDOM();this.update();}
@@ -20,7 +23,7 @@ export class FlatwhiteCoffeeCard extends HTMLElement {
   private get model(){return detectModel((this.preferences.model||this.config.model||'auto') as any,this.data?.devices?.[this.deviceId||'']?.model);}
   private get finish(){return resolveColour(this.model,this.preferences.finish||this.config.finish);}
   private get cardStyle(){return this.preferences.style||this.config.style||'signature';}
-  private get bindings(){return resolveBindings(this.config.entity,this.deviceId,this.registry);}
+  private get bindings(){const found=resolveBindings(this.config.entity,this.deviceId,this.registry);for(const [key,id] of Object.entries(this.config.entities||{}))found[BINDING_KEYS[key as CoffeeKey]]=id as string;return found;}
   private entity(id:string){return this.data?.states[id];}
   private get key(){return 'flatwhite-coffee:'+this.config.entity;}
   private ensureDOM(){if(this.nodes.card)return;

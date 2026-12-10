@@ -2,23 +2,69 @@ import { el, icon, connected, emitError, setChildren, setText, type Hass, type E
 import css from './dishwasher.css' with { type: 'text' };
 import glass from './glass.css' with { type: 'text' };
 import { photo as photoUrl, bindPhoto } from './photos';
+import { isEntityId, readEntities, resolveEntities, type EntityMap } from './entities';
 
 /**
  * Dishwasher card for Home Connect (Bosch / Siemens / Neff) dishwashers:
  * live progress ring, finish time, door, programs, options, start and stop.
+ *
+ * Home Connect names every entity after the appliance, so a prefix finds them all. `entities`
+ * points any of them somewhere else, for an entity that was renamed or comes from elsewhere.
  */
+const DISHWASHER = {
+  state: ['sensor', 'operation_state'], progress: ['sensor', 'program_progress'], finish: ['sensor', 'program_finish_time'], door: ['sensor', 'door'],
+  remote_start: ['binary_sensor', 'remote_start'], program: ['select', 'active_program'], selected_program: ['select', 'selected_program'],
+  extra_dry: ['switch', 'extra_dry'], vario_speed: ['switch', 'vario_speed'], intensive_zone: ['switch', 'intensive_zone'], hygiene: ['switch', 'hygiene'],
+  stop: ['button', 'stop_program'],
+} as const;
+/** `salt` and `rinse_aid` are the refill warnings: Home Connect has several sensors for each, so a prefix checks them all and a mapped entity replaces them. */
+export type DishwasherKey = keyof typeof DISHWASHER | 'salt' | 'rinse_aid';
+export const DISHWASHER_KEYS = [...Object.keys(DISHWASHER), 'salt', 'rinse_aid'] as DishwasherKey[];
+const REFILL: Record<'salt' | 'rinse_aid', string[]> = {
+  salt: ['salt_nearly_empty', 'salt_lack', 'program_blocked_salt_lack'],
+  rinse_aid: ['rinse_aid_nearly_empty', 'rinse_aid_lack'],
+};
+
 export interface DishwasherConfig {
   type?: string;
   /** Entity prefix: "dishwasher" for sensor.dishwasher_operation_state etc. */
-  prefix: string;
+  prefix?: string;
   name?: string;
+  entities?: EntityMap<DishwasherKey>;
+}
+/** Entity ids by key for this dishwasher. */
+export function dishwasherIds(config?: DishwasherConfig): EntityMap<DishwasherKey> {
+  return resolveEntities(DISHWASHER, config?.prefix, config?.entities);
+}
+
+/**
+ * The dashboard card's `dishwasher:` setting as this card takes it. A plain `sensor.…_operation_state`
+ * is the usual way to name one; an object adds `prefix`, `name` and `entities`. `partial` lets the
+ * dishwasher itself be left out, for a block that adjusts the one Flatwhite found.
+ */
+export function readDishwasher(value: unknown, path = 'dishwasher', partial = false): DishwasherConfig | undefined {
+  if (typeof value === 'string') { const prefix = /^sensor\.(.+)_operation_state$/.exec(value)?.[1]; return prefix ? { prefix } : undefined; }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${path} must be the dishwasher's operation state sensor or an object with entities`);
+  const v = value as Record<string, unknown>;
+  for (const key of ['entity', 'prefix', 'name'] as const) if (v[key] != null && typeof v[key] !== 'string') throw new Error(`${path}.${key} must be text`);
+  if (v.entity != null && !isEntityId(v.entity)) throw new Error(`${path}.entity must be the operation state sensor, for example sensor.dishwasher_operation_state`);
+  const entities = readEntities(v.entities, DISHWASHER_KEYS, `${path}.entities`);
+  const fromEntity = v.entity ? /^sensor\.(.+)_operation_state$/.exec(v.entity as string)?.[1] : undefined;
+  const prefix = (v.prefix as string | undefined) ?? fromEntity;
+  const config: DishwasherConfig = {};
+  if (prefix) config.prefix = prefix;
+  if (v.name != null) config.name = v.name as string;
+  const all = v.entity && !fromEntity ? { state: v.entity as string, ...entities } : entities;
+  if (all) config.entities = all;
+  if (!partial && !prefix && !all?.state) throw new Error(`${path} needs a prefix, or ${path}.entities.state`);
+  return config;
 }
 
 const PROGRAMS: Record<string, string> = {
   intensiv_70: 'Intensive 70°', auto_2: 'Auto', eco_50: 'Eco 50°', pre_rinse: 'Pre-rinse',
   quick_65: 'Quick 65°', quick_45: 'Quick 45°', machine_care: 'Machine care', glas_40: 'Glass 40°', night_wash: 'Silence',
 };
-const OPTIONS: [string, string, string][] = [
+const OPTIONS: [DishwasherKey, string, string][] = [
   ['extra_dry', 'Extra dry', 'mdi:weather-sunny'],
   ['vario_speed', 'Speed+', 'mdi:fast-forward'],
   ['intensive_zone', 'Intensive zone', 'mdi:arrow-collapse-down'],
@@ -37,10 +83,11 @@ export function programName(option: string) {
 
 export class FlatwhiteDishwasherCard extends HTMLElement {
   private root = this.attachShadow({ mode: 'open' });
-  private config: DishwasherConfig = { prefix: '' };
+  private config: DishwasherConfig = {};
+  private ids: EntityMap<DishwasherKey> = {};
   private data?: Hass;
   private nodes: Record<string, HTMLElement> = {};
-  private optionButtons: { key: string; button: HTMLButtonElement }[] = [];
+  private optionButtons: { key: DishwasherKey; button: HTMLButtonElement }[] = [];
   private busy = false;
   private confirmStop = 0;
   private confirmTimer?: ReturnType<typeof setTimeout>;
@@ -49,8 +96,11 @@ export class FlatwhiteDishwasherCard extends HTMLElement {
   attributeChangedCallback() { this.applyAppearance(); }
 
   setConfig(config: DishwasherConfig) {
-    if (!config.prefix) throw new Error('Set the dishwasher entity prefix, e.g. "dishwasher".');
-    this.config = { ...config };
+    const next = { ...config, entities: readEntities(config.entities, DISHWASHER_KEYS, 'entities') };
+    const ids = dishwasherIds(next);
+    if (!ids.state) throw new Error('Set the dishwasher entity prefix, e.g. "dishwasher", or entities with its operation state.');
+    this.config = next;
+    this.ids = ids;
     this.build();
     this.update();
   }
@@ -61,8 +111,13 @@ export class FlatwhiteDishwasherCard extends HTMLElement {
   getCardSize() { return 5; }
   getGridOptions() { return { columns: 12, rows: 4, min_columns: 6, min_rows: 3 }; }
 
-  private eid(domain: string, suffix: string) { return `${domain}.${this.config.prefix}_${suffix}`; }
-  private e(domain: string, suffix: string): Entity | undefined { return this.data?.states[this.eid(domain, suffix)]; }
+  private eid(key: DishwasherKey) { return this.ids[key] ?? ''; }
+  private e(key: DishwasherKey): Entity | undefined { const id = this.eid(key); return id ? this.data?.states[id] : undefined; }
+  /** The refill warnings to check: the mapped entity, else every sensor Home Connect has for it. */
+  private refill(key: 'salt' | 'rinse_aid'): string[] {
+    if (this.ids[key] !== undefined) return this.ids[key] ? [this.ids[key]!] : [];
+    return this.config.prefix ? REFILL[key].map((suffix) => `sensor.${this.config.prefix}_${suffix}`) : [];
+  }
 
   private applyAppearance() {
     const card = this.nodes.card;
@@ -73,7 +128,7 @@ export class FlatwhiteDishwasherCard extends HTMLElement {
   }
 
   private build() {
-    if (this.nodes.card || !this.config.prefix) return;
+    if (this.nodes.card || !this.ids.state) return;
     const style = el('style');
     style.textContent = css + glass;
     const card = el('article', 'dishwasher light');
@@ -115,8 +170,8 @@ export class FlatwhiteDishwasherCard extends HTMLElement {
       b.type = 'button';
       b.append(icon(glyph), el('span', '', label));
       b.addEventListener('click', () => {
-        const on = this.e('switch', key)?.state === 'on';
-        void this.call('switch', on ? 'turn_off' : 'turn_on', { entity_id: this.eid('switch', key) });
+        const on = this.e(key)?.state === 'on';
+        void this.call('switch', on ? 'turn_off' : 'turn_on', { entity_id: this.eid(key) });
       });
       this.optionButtons.push({ key, button: b });
       options.append(b);
@@ -124,6 +179,7 @@ export class FlatwhiteDishwasherCard extends HTMLElement {
     this.nodes.options = options;
 
     const actions = el('div', 'actions');
+    this.nodes.actions = actions;
     this.nodes.start = el('button', 'primary');
     (this.nodes.start as HTMLButtonElement).type = 'button';
     this.nodes.start.addEventListener('click', () => void this.start());
@@ -158,12 +214,12 @@ export class FlatwhiteDishwasherCard extends HTMLElement {
     }
   }
 
-  private selected() { return this.e('select', 'selected_program')?.state ?? ''; }
+  private selected() { return this.e('selected_program')?.state ?? ''; }
 
   private start() {
     const program = this.selected();
     if (!program || program === 'unknown') { this.setError('Pick a program first.'); return; }
-    return this.call('select', 'select_option', { entity_id: this.eid('select', 'active_program'), option: program });
+    return this.call('select', 'select_option', { entity_id: this.eid('program'), option: program });
   }
 
   private stop() {
@@ -175,7 +231,7 @@ export class FlatwhiteDishwasherCard extends HTMLElement {
       return;
     }
     this.confirmStop = 0;
-    return this.call('button', 'press', { entity_id: this.eid('button', 'stop_program') });
+    return this.call('button', 'press', { entity_id: this.eid('stop') });
   }
 
   private setError(message: string) {
@@ -188,14 +244,16 @@ export class FlatwhiteDishwasherCard extends HTMLElement {
     if (!this.nodes.card || !this.data) return;
     const n = this.nodes;
     const live = connected(this.data);
-    const op = this.e('sensor', 'operation_state')?.state ?? 'unavailable';
+    const op = this.e('state')?.state ?? 'unavailable';
     const running = op === 'run' || op === 'pause' || op === 'delayedstart' || op === 'aborting';
-    const progressRaw = Number(this.e('sensor', 'program_progress')?.state);
-    const progress = Number.isFinite(progressRaw) ? Math.max(0, Math.min(100, progressRaw)) : running ? 0 : op === 'finished' ? 100 : NaN;
-    const finish = new Date(this.e('sensor', 'program_finish_time')?.state ?? '');
-    const door = this.e('sensor', 'door')?.state;
-    const remote = this.e('binary_sensor', 'remote_start')?.state === 'on';
-    const active = this.e('select', 'active_program')?.state;
+    const progressRaw = Number(this.e('progress')?.state);
+    // Without a progress entity a wash in progress has no percentage to show, rather than a 0% that never moves.
+    const progress = Number.isFinite(progressRaw) ? Math.max(0, Math.min(100, progressRaw)) : running ? (this.eid('progress') ? 0 : NaN) : op === 'finished' ? 100 : NaN;
+    const finish = new Date(this.e('finish')?.state ?? '');
+    const door = this.e('door')?.state;
+    // A dishwasher with no remote start entity can't say it is off: Start isn't held back, and nobody is told to turn it on.
+    const remote = !this.eid('remote_start') || this.e('remote_start')?.state === 'on';
+    const active = this.e('program')?.state;
 
     setText(n.name, this.config.name || 'Dishwasher');
     n.card.dataset.state = op;
@@ -213,13 +271,13 @@ export class FlatwhiteDishwasherCard extends HTMLElement {
     n.detail.hidden = !detail;
 
     // Home Connect reports refill warnings as enum event sensors (present / confirmed / off).
-    for (const [node, suffixes, label] of [
-      [n.salt, ['salt_nearly_empty', 'salt_lack', 'program_blocked_salt_lack'], 'Salt'],
-      [n.rinseAid, ['rinse_aid_nearly_empty', 'rinse_aid_lack'], 'Rinse aid'],
+    for (const [node, key, label] of [
+      [n.salt, 'salt', 'Salt'],
+      [n.rinseAid, 'rinse_aid', 'Rinse aid'],
     ] as const) {
       // Only an active warning is shown. Home Connect marks every entity unavailable whenever the
       // dishwasher drops off Wi-Fi, which many do when switched off, so "unavailable" isn't news.
-      const active = suffixes.some(suffix => ['present', 'confirmed'].includes(this.e('sensor', suffix)?.state ?? ''));
+      const active = this.refill(key).some(id => ['present', 'confirmed'].includes(this.data?.states[id]?.state ?? ''));
       const message = active ? `${label} needs refilling` : '';
       setText(node, message);
       node.hidden = !message;
@@ -230,14 +288,14 @@ export class FlatwhiteDishwasherCard extends HTMLElement {
     n.ring.classList.toggle('show-percent', running && !Number.isNaN(progress));
     n.ring.hidden = !running && op !== 'finished';
     setText(n.percent, `${Math.round(pct)}%`);
-    n.ring.setAttribute('aria-label', running ? `${Math.round(pct)}% done` : STATE[op] ?? op);
+    n.ring.setAttribute('aria-label', running && !Number.isNaN(progress) ? `${Math.round(pct)}% done` : STATE[op] ?? op);
 
     setText(n.door, door === 'open' ? 'Door open' : door === 'locked' ? 'Locked' : door === 'closed' ? 'Door closed' : '');
     n.door.hidden = !n.door.textContent;
     n.door.classList.toggle('warn', door === 'open');
 
     // Programs: chips that change the selected program (only while idle).
-    const sel = this.e('select', 'selected_program');
+    const sel = this.e('selected_program');
     const programs: string[] = sel?.attributes.options ?? [];
     const sig = programs.join('|');
     if (n.programs.dataset.sig !== sig) {
@@ -247,7 +305,7 @@ export class FlatwhiteDishwasherCard extends HTMLElement {
         b.type = 'button';
         b.dataset.option = p;
         b.setAttribute('role', 'radio');
-        b.addEventListener('click', () => void this.call('select', 'select_option', { entity_id: this.eid('select', 'selected_program'), option: p }));
+        b.addEventListener('click', () => void this.call('select', 'select_option', { entity_id: this.eid('selected_program'), option: p }));
         return b;
       }));
     }
@@ -261,15 +319,23 @@ export class FlatwhiteDishwasherCard extends HTMLElement {
     n.programs.hidden = !programs.length;
 
     for (const { key, button } of this.optionButtons) {
-      const s = this.e('switch', key);
+      const s = this.e(key);
       button.hidden = !s;
       const on = s?.state === 'on';
       button.classList.toggle('selected', on);
       button.setAttribute('aria-pressed', String(on));
       button.disabled = running || this.busy || !live || !s || s.state === 'unavailable';
     }
+    n.options.hidden = this.optionButtons.every(({ button }) => button.hidden);
 
     const startBtn = n.start as HTMLButtonElement;
+    // Starting picks the selected program on the one that runs, and stopping presses its button: what isn't mapped isn't offered.
+    const canStart = !!this.eid('program') && !!this.eid('selected_program');
+    const canStop = !!this.eid('stop');
+    startBtn.hidden = !canStart;
+    n.stop.hidden = !canStop;
+    n.actions.hidden = !canStart && !canStop;
+    n.actions.classList.toggle('single', canStart !== canStop);
     const startLabel = running ? (op === 'pause' ? 'Paused' : 'Running') : 'Start';
     setChildren(startBtn, startLabel, () => [icon(running ? 'mdi:progress-clock' : 'mdi:play'), el('span', '', startLabel)]);
     startBtn.disabled = running || this.busy || !live || !remote || door === 'open' || op === 'unavailable';

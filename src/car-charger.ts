@@ -1,4 +1,5 @@
 import { watts, type EnergySources } from './energy-sources';
+import { pluggedIn, words } from './car-state';
 import type { Hass } from './types';
 
 export interface ChargerCar { key: string; plugged?: string; charging?: string; make?: string; charger?: string; }
@@ -26,10 +27,11 @@ export function energyChargers(hass: Hass, explicit?: string, sources?: EnergySo
   return [...new Set(result)];
 }
 function plugged(hass:Hass,car:ChargerCar):boolean|undefined {
-  if(car.plugged){const state=hass.states[car.plugged]?.state;return state==='on'?true:state==='off'?false:undefined;}
+  if(car.plugged)return pluggedIn(hass.states[car.plugged]?.state);
   if(car.make==='stellantis')return undefined;
-  const state=hass.states[car.charging||'']?.state.toLowerCase();
-  return ['charging','starting','complete','stopped'].includes(state||'')?true:state==='disconnected'?false:undefined;
+  // Without a plug sensor only the words that settle it count: Tesla's "no power" could be plugged in or not.
+  const state=words(hass.states[car.charging||'']?.state);
+  return ['charging','starting','complete','stopped'].includes(state)||(car.make==='generic'&&state==='on')?true:state==='disconnected'?false:undefined;
 }
 /** An explicit association wins. Shared chargers require one known connected car and no unknown peers. */
 export function wallboxReading(hass:Hass,config?:{charger?:string;chargerContext?:ChargerContext;device?:string;prefix?:string;entities?:{level?:string;range?:string}}){

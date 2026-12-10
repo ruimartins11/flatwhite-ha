@@ -1,19 +1,34 @@
 import { speedtestReading } from './speedtest';
 import { el, icon, moreInfo, setText, type Hass, type Entity } from './types';
+import { readEntities, resolveEntities, type EntityMap } from './entities';
 import css from './network.css' with { type: 'text' };
 import glass from './glass.css' with { type: 'text' };
 
 /**
  * Network card: is the internet up (Ping), how fast is it (Speedtest.net), and which devices are on
  * Tailscale (Tailscale integration). Every part is optional and hides when its entities are missing.
+ *
+ * Each integration names its entities after what it was set up with (`ping`, `speedtest`, `dns` and a
+ * device's `prefix`), which finds them all. `entities` points any of them somewhere else.
  */
+const NETWORK_KEYS = ['rtt', 'loss', 'download', 'upload', 'speed_ping', 'dns_switch', 'dns_pause', 'dns_total', 'dns_blocked'] as const;
+export type NetworkKey = typeof NETWORK_KEYS[number];
+const DEVICE_KEYS = ['last_seen', 'expires', 'key_expiry_disabled', 'update'] as const;
+export type NetworkDeviceKey = typeof DEVICE_KEYS[number];
+const PING = { rtt: ['sensor', 'round_trip_time_average'], loss: ['sensor', 'packet_loss'] } as const;
+const SPEEDTEST = { download: ['sensor', 'download'], upload: ['sensor', 'upload'], speed_ping: ['sensor', 'ping'] } as const;
+const DNS = { dns_switch: ['switch', 'enable_ad_blocking'], dns_pause: ['button', 'disable_ad_blocking_for_5_minutes'], dns_total: ['sensor', 'total_queries'], dns_blocked: ['sensor', 'blocked_queries'] } as const;
+const DEVICE = { last_seen: ['sensor', 'last_seen'], expires: ['sensor', 'expires'], key_expiry_disabled: ['binary_sensor', 'key_expiry_disabled'], update: ['binary_sensor', 'client'] } as const;
+
 export interface NetworkDevice {
   /** Tailscale entity prefix, e.g. "lg_oled_c5" for sensor.lg_oled_c5_last_seen. */
-  prefix: string;
+  prefix?: string;
   name?: string;
   icon?: string;
   /** Extra role shown under the name, e.g. "Exit node · DNS". */
   role?: string;
+  /** `last_seen` (a timestamp: online when recent), `expires`, `key_expiry_disabled`, `update` (update available). */
+  entities?: EntityMap<NetworkDeviceKey>;
 }
 export interface NetworkConfig {
   type?: string;
@@ -25,10 +40,28 @@ export interface NetworkConfig {
   /** TechnitiumDNS integration prefix (its server name), e.g. "home_dns" for switch.home_dns_enable_ad_blocking. */
   dns?: string;
   devices?: NetworkDevice[];
+  /** `rtt`, `loss` (Ping), `download`, `upload`, `speed_ping` (Speedtest), `dns_switch`, `dns_pause`, `dns_total`, `dns_blocked` (TechnitiumDNS). */
+  entities?: EntityMap<NetworkKey>;
+}
+/** Entity ids by key for the network card. */
+export function networkIds(config?: NetworkConfig): EntityMap<NetworkKey> {
+  const ping = config?.ping?.replace(/^binary_sensor\./, '');
+  return { ...resolveEntities(PING, ping), ...resolveEntities(SPEEDTEST, config?.speedtest), ...resolveEntities(DNS, config?.dns), ...config?.entities };
+}
+function deviceIds(device: NetworkDevice): EntityMap<NetworkDeviceKey> { return resolveEntities(DEVICE, device.prefix, device.entities); }
+/** Checks the dashboard card's `network:` setting. */
+export function readNetwork(value: unknown, path = 'network'): void {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${path} must be an object`);
+  const v = value as NetworkConfig;
+  readEntities(v.entities, NETWORK_KEYS, `${path}.entities`);
+  if (v.devices != null && !Array.isArray(v.devices)) throw new Error(`${path}.devices must be a list`);
+  (v.devices ?? []).forEach((device, i) => readEntities(device?.entities, DEVICE_KEYS, `${path}.devices[${i}].entities`));
 }
 
 const ONLINE_MS = 5 * 60 * 1000;
 const KEY_WARN_DAYS = 14;
+/** The speed test's three readings, and which entity key each one is. */
+const SPEED_KEY = { download: 'download', upload: 'upload', ping: 'speed_ping' } as const;
 
 function ago(ms: number) {
   const m = Math.round(ms / 60000);
@@ -41,9 +74,10 @@ function ago(ms: number) {
 export class FlatwhiteNetworkCard extends HTMLElement {
   private root = this.attachShadow({ mode: 'open' });
   private config: NetworkConfig = {};
+  private ids: EntityMap<NetworkKey> = {};
   private data?: Hass;
   private nodes: Record<string, HTMLElement> = {};
-  private rows: { device: NetworkDevice; row: HTMLElement; sub: HTMLElement; dot: HTMLElement }[] = [];
+  private rows: { device: NetworkDevice; ids: EntityMap<NetworkDeviceKey>; row: HTMLElement; sub: HTMLElement; dot: HTMLElement }[] = [];
   private tick?: ReturnType<typeof setInterval>;
   private testing = 0;
   private busy = false;
@@ -52,7 +86,9 @@ export class FlatwhiteNetworkCard extends HTMLElement {
   attributeChangedCallback() { this.applyAppearance(); }
 
   setConfig(config: NetworkConfig) {
+    readNetwork(config, 'network');
     this.config = { ...config };
+    this.ids = networkIds(this.config);
     this.nodes = {};
     this.build();
     this.update();
@@ -65,7 +101,6 @@ export class FlatwhiteNetworkCard extends HTMLElement {
   getGridOptions() { return { columns: 6, rows: 4, min_columns: 4, min_rows: 3 }; }
 
   private s(id?: string): Entity | undefined { return id ? this.data?.states[id] : undefined; }
-  private pingBase() { return this.config.ping?.replace(/^binary_sensor\./, '') ?? ''; }
 
   private applyAppearance() {
     const card = this.nodes.card;
@@ -103,7 +138,7 @@ export class FlatwhiteNetworkCard extends HTMLElement {
     for (const [key, label, glyph, unit] of [['download', 'Download', 'mdi:arrow-down', 'Mb/s'], ['upload', 'Upload', 'mdi:arrow-up', 'Mb/s'], ['ping', 'Ping', 'mdi:timer-outline', 'ms']] as const) {
       const b = el('button', 'reading');
       (b as HTMLButtonElement).type = 'button';
-      b.addEventListener('click', () => moreInfo(this, `sensor.${this.config.speedtest}_${key}`));
+      b.addEventListener('click', () => moreInfo(this, this.ids[SPEED_KEY[key]] ?? ''));
       const l = el('span', 'reading-label');
       l.append(icon(glyph), el('span', '', label));
       this.nodes[`${key}Value`] = el('span', 'reading-value');
@@ -133,15 +168,15 @@ export class FlatwhiteNetworkCard extends HTMLElement {
     this.nodes.pause = el('button', 'pill');
     (this.nodes.pause as HTMLButtonElement).type = 'button';
     this.nodes.pause.textContent = 'Pause 5 min';
-    this.nodes.pause.addEventListener('click', () => void this.call('button', 'press', { entity_id: `button.${this.config.dns}_disable_ad_blocking_for_5_minutes` }));
+    this.nodes.pause.addEventListener('click', () => void this.call('button', 'press', { entity_id: this.ids.dns_pause ?? '' }));
     this.nodes.toggle = el('button', 'toggle');
     (this.nodes.toggle as HTMLButtonElement).type = 'button';
     this.nodes.toggle.setAttribute('role', 'switch');
     this.nodes.toggle.setAttribute('aria-label', 'Ad blocking');
     this.nodes.toggle.append(el('span', 'knob'));
     this.nodes.toggle.addEventListener('click', () => {
-      const on = this.s(`switch.${this.config.dns}_enable_ad_blocking`)?.state === 'on';
-      void this.call('switch', on ? 'turn_off' : 'turn_on', { entity_id: `switch.${this.config.dns}_enable_ad_blocking` });
+      const on = this.s(this.ids.dns_switch)?.state === 'on';
+      void this.call('switch', on ? 'turn_off' : 'turn_on', { entity_id: this.ids.dns_switch ?? '' });
     });
     dns.append(dIcon, dText, this.nodes.pause, this.nodes.toggle);
     this.nodes.dns = dns;
@@ -159,11 +194,11 @@ export class FlatwhiteNetworkCard extends HTMLElement {
       ic.append(icon(device.icon || 'mdi:devices'));
       const text = el('span', 'device-text');
       const sub = el('span', 'device-sub');
-      text.append(el('span', 'device-name', device.name || device.prefix), sub);
+      text.append(el('span', 'device-name', device.name || device.prefix || 'Device'), sub);
       const dot = el('span', 'dot');
       row.append(ic, text, dot);
       list.append(row);
-      return { device, row, sub, dot };
+      return { device, ids: deviceIds(device), row, sub, dot };
     });
     ts.append(tsHead, list);
     this.nodes.tailscale = ts;
@@ -186,7 +221,7 @@ export class FlatwhiteNetworkCard extends HTMLElement {
     if (!this.data || this.testing) return;
     this.testing = Date.now();
     this.update();
-    try { await this.data.callService('homeassistant', 'update_entity', { entity_id: `sensor.${this.config.speedtest}_download` }); } catch { /* ignore */ }
+    try { await this.data.callService('homeassistant', 'update_entity', { entity_id: this.ids.download ?? '' }); } catch { /* ignore */ }
     setTimeout(() => { this.testing = 0; this.update(); }, 60000);
   }
 
@@ -198,9 +233,8 @@ export class FlatwhiteNetworkCard extends HTMLElement {
 
     // Internet.
     const ping = this.s(this.config.ping);
-    const base = this.pingBase();
-    const rtt = Number(this.s(`sensor.${base}_round_trip_time_average`)?.state);
-    const loss = Number(this.s(`sensor.${base}_packet_loss`)?.state);
+    const rtt = Number(this.s(this.ids.rtt)?.state);
+    const loss = Number(this.s(this.ids.loss)?.state);
     const up = ping?.state === 'on';
     const known = !!ping && !['unavailable', 'unknown'].includes(ping.state);
     n.status.hidden = !ping;
@@ -210,12 +244,11 @@ export class FlatwhiteNetworkCard extends HTMLElement {
       : 'Internet down');
 
     // Speed.
-    const sp = this.config.speedtest;
-    const dl = this.s(sp ? `sensor.${sp}_download` : undefined);
+    const dl = this.s(this.ids.download);
     n.speed.hidden = !dl;
     let last = 0;
     for (const key of ['download', 'upload', 'ping'] as const) {
-      const e = this.s(`sensor.${sp}_${key}`);
+      const e = this.s(this.ids[SPEED_KEY[key]]);
       setText(n[`${key}Value`], speedtestReading(key, e?.state));
       const t = new Date(e?.last_changed ?? '').getTime();
       if (Number.isFinite(t)) last = Math.max(last, t);
@@ -226,13 +259,12 @@ export class FlatwhiteNetworkCard extends HTMLElement {
     setText(n.speedWhen, last ? `Speed test · ${new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(new Date(last))}` : 'Speed test · waiting for the first run');
 
     // Ad blocking.
-    const dp = this.config.dns;
-    const sw = this.s(dp ? `switch.${dp}_enable_ad_blocking` : undefined);
+    const sw = this.s(this.ids.dns_switch);
     n.dns.hidden = !sw;
     if (sw) {
       const on = sw.state === 'on';
-      const total = Number(this.s(`sensor.${dp}_total_queries`)?.state);
-      const blocked = Number(this.s(`sensor.${dp}_blocked_queries`)?.state);
+      const total = Number(this.s(this.ids.dns_total)?.state);
+      const blocked = Number(this.s(this.ids.dns_blocked)?.state);
       const fmt = new Intl.NumberFormat(locale);
       setText(n.dnsTitle, on ? 'Ad blocking on' : sw.state === 'off' ? 'Ad blocking paused' : 'Ad blocking');
       setText(n.dnsSub, Number.isFinite(blocked) && Number.isFinite(total) && total > 0
@@ -242,14 +274,14 @@ export class FlatwhiteNetworkCard extends HTMLElement {
       n.toggle.classList.toggle('on', on);
       n.toggle.setAttribute('aria-checked', String(on));
       (n.toggle as HTMLButtonElement).disabled = this.busy || sw.state === 'unavailable';
-      n.pause.hidden = !on || !this.s(`button.${dp}_disable_ad_blocking_for_5_minutes`);
+      n.pause.hidden = !on || !this.s(this.ids.dns_pause);
       (n.pause as HTMLButtonElement).disabled = this.busy;
     }
 
     // Tailscale.
     let online = 0, shown = 0;
     for (const r of this.rows) {
-      const seen = this.s(`sensor.${r.device.prefix}_last_seen`);
+      const seen = this.s(r.ids.last_seen);
       r.row.hidden = !seen;
       if (!seen) continue;
       shown++;
@@ -257,10 +289,10 @@ export class FlatwhiteNetworkCard extends HTMLElement {
       const unavailable = !Number.isFinite(t);
       const isOn = !unavailable && Date.now() - t < ONLINE_MS;
       if (isOn) online++;
-      const expires = new Date(this.s(`sensor.${r.device.prefix}_expires`)?.state ?? '').getTime();
-      const noExpiry = this.s(`binary_sensor.${r.device.prefix}_key_expiry_disabled`)?.state === 'on';
+      const expires = new Date(this.s(r.ids.expires)?.state ?? '').getTime();
+      const noExpiry = this.s(r.ids.key_expiry_disabled)?.state === 'on';
       const days = Number.isFinite(expires) ? Math.ceil((expires - Date.now()) / 86400000) : NaN;
-      const update = this.s(`binary_sensor.${r.device.prefix}_client`)?.state === 'on';
+      const update = this.s(r.ids.update)?.state === 'on';
       let sub = unavailable ? 'Unavailable' : isOn ? (r.device.role || 'Online') : `Last seen ${ago(Date.now() - t)}`;
       let warn = false;
       if (!noExpiry && Number.isFinite(days) && days <= 0) { sub = 'Key expired'; warn = true; }

@@ -18,6 +18,12 @@ const SPECS = {
   shots: ["sensor", "total_coffees_made", ["drink_stats_coffee", "total_coffees_made"]],
 } as const;
 export type BindingName = keyof typeof SPECS;
+/** The names a YAML `entities:` block uses for each of them. */
+export const BINDING_KEYS = {
+  steam_power: "steamPower", steam_level: "steamLevel", coffee_target: "coffeeTarget", coffee_ready: "coffeeReady", steam_ready: "steamReady",
+  brewing: "brewing", brew_start: "brewStart", water: "water", shots: "shots",
+} as const satisfies Record<string, BindingName>;
+export type CoffeeKey = keyof typeof BINDING_KEYS;
 export function resolveBindings(powerId: string, deviceId: string | null | undefined, registry: readonly RegistryItem[]) {
   const prefix = powerId.split(".").slice(1).join(".");
   const result = {} as Record<BindingName, string>;

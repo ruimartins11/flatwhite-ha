@@ -1,6 +1,8 @@
 import { el, icon, connected, emitError, setChildren, setText, type Hass, type Entity } from './types';
 import {wallboxReading,type ChargerContext} from './car-charger';
 import {powerLabel} from './energy-sources';
+import {domainOf,readEntities,resolveEntities,type EntityMap} from './entities';
+import {chargeState,flipService,isOn,known,lockedBy,lockService,openService,triggerService,type CarMake,type ChargeState,type Service} from './car-state';
 import css from './tesla.css' with { type: 'text' };
 import glass from './glass.css' with { type: 'text' };
 import { photo as photoUrl, bindPhoto } from './photos';
@@ -9,17 +11,24 @@ import { photo as photoUrl, bindPhoto } from './photos';
  * Car card: a photo of the car, battery with charge limit and range,
  * charging, lock / sentry / climate state and the few actions worth a tap.
  *
- * Tesla (Tesla Fleet and friends): entities are derived from the device prefix (e.g. "my_model_3").
+ * Every car is described by logical keys (`level`, `range`, `lock` …) that point at the entities
+ * supplying them; the card reads and controls the car only through those keys.
+ *
+ * Tesla (Tesla Fleet and friends): the keys are derived from the device prefix (e.g. "my_model_3").
  * Stellantis (Peugeot, Citroën, Opel, DS, Fiat … via stellantis_vehicles): its entity ids are in
  * the user's language, so discovery maps them by translation_key into `entities` instead.
- * The card reads everything through these logical keys, whichever make it is.
+ * Any other car: write the `entities` yourself. What the entities are decides what the card shows
+ * and which service a tap calls (a `lock` locks, a `switch` toggles, a `button` is pressed), not the make.
  */
-export type CarKey =
-  | 'level' | 'range' | 'limit' | 'limit_on' | 'charging' | 'plugged' | 'power' | 'full'
-  | 'status' | 'moving' | 'engine' | 'lock' | 'doors' | 'sentry' | 'location' | 'climate' | 'precond'
-  | 'port' | 'frunk' | 'flash' | 'wake' | 'cabin' | 'outside'
-  | 'lock_btn' | 'unlock_btn' | 'precond_start' | 'precond_stop' | 'charge_start' | 'charge_stop' | 'limit_on_btn' | 'limit_off_btn';
-export type CarMake = 'tesla' | 'stellantis';
+export const CAR_KEYS = [
+  'level', 'range', 'limit', 'limit_on', 'charging', 'plugged', 'power', 'full',
+  'status', 'moving', 'engine', 'lock', 'doors', 'sentry', 'location', 'climate', 'precond',
+  'port', 'frunk', 'trunk', 'flash', 'horn', 'wake', 'charge', 'cabin', 'outside',
+  'lock_btn', 'unlock_btn', 'precond_start', 'precond_stop', 'charge_start', 'charge_stop', 'limit_on_btn', 'limit_off_btn',
+] as const;
+export type CarKey = typeof CAR_KEYS[number];
+export type { CarMake, ChargeState };
+export { chargeState };
 
 export interface TeslaConfig {
   /** Home Assistant device identity and other discovered household cars. */
@@ -34,8 +43,10 @@ export interface TeslaConfig {
   prefix?: string;
   name?: string;
   make?: CarMake;
-  /** Entity ids by key; for Stellantis this is the whole mapping, for Tesla it overrides the prefix. */
-  entities?: Partial<Record<CarKey, string>>;
+  /** A picture of the car: a URL, or the name of a file in the photos folder. Wins over the car's own picture. */
+  photo?: string;
+  /** Entity ids by key; for Stellantis and generic cars this is the whole mapping, for Tesla it overrides the prefix. */
+  entities?: EntityMap<CarKey>;
 }
 
 /** Tesla Fleet: [domain, suffix after the device prefix]. */
@@ -62,32 +73,15 @@ export const STELLANTIS: Partial<Record<CarKey, [string, string]>> = {
 /** The charge limit the integration's limit switch sets. */
 const STELLANTIS_LIMIT = 80;
 
-export function carMake(config?: TeslaConfig): CarMake { return config?.make === 'stellantis' ? 'stellantis' : 'tesla'; }
+export function carMake(config?: TeslaConfig): CarMake { return config?.make === 'stellantis' ? 'stellantis' : config?.make === 'generic' ? 'generic' : 'tesla'; }
 /** Entity ids by key for this car. */
-export function carIds(config?: TeslaConfig): Partial<Record<CarKey, string>> {
+export function carIds(config?: TeslaConfig): EntityMap<CarKey> {
   if (!config) return {};
-  if (carMake(config) === 'stellantis') return { ...config.entities };
-  const ids: Partial<Record<CarKey, string>> = {};
-  if (config.prefix) for (const [key, [domain, suffix]] of Object.entries(TESLA)) ids[key as CarKey] = `${domain}.${config.prefix}_${suffix}`;
-  return { ...ids, ...config.entities };
+  return carMake(config) === 'tesla' ? resolveEntities(TESLA, config.prefix, config.entities) : { ...config.entities };
 }
 /** Whether there is a car to show. */
 export function hasCar(config?: TeslaConfig) { const ids = carIds(config); return !!(ids.level || ids.range); }
 
-export type ChargeState = 'charging' | 'complete' | 'stopped' | 'disconnected' | '';
-/** One charging vocabulary for both makes. */
-export function chargeState(make: CarMake, state: (key: CarKey) => string | undefined, level?: number, limit?: number): ChargeState {
-  if (make === 'tesla') {
-    const c = (state('charging') ?? '').toLowerCase();
-    return c === 'charging' || c === 'starting' ? 'charging' : c === 'complete' ? 'complete' : c === 'stopped' ? 'stopped'
-      : c === 'disconnected' || c === 'no_power' ? 'disconnected' : '';
-  }
-  if (state('charging') === 'on') return 'charging';
-  const plugged = state('plugged');
-  if (plugged === 'off') return 'disconnected';
-  if (plugged !== 'on') return '';
-  return level !== undefined && level >= (limit ?? 100) - 1 ? 'complete' : 'stopped';
-}
 /** Age of the latest telemetry HA received, not how long a value has stayed unchanged. */
 export function carDataAge(hass: Hass, config?: TeslaConfig, now = Date.now()): number | undefined {
   const ids = carIds(config);
@@ -111,7 +105,7 @@ export function carGlance(hass: Hass, config?: TeslaConfig) {
   const state = (key: CarKey) => { const id = ids[key]; return id ? hass.states[id]?.state : undefined; };
   const level = Number.parseFloat(state('level') ?? '');
   const lvl = Number.isFinite(level) ? level : undefined;
-  const limit = make === 'stellantis' ? (state('limit_on') === 'on' ? STELLANTIS_LIMIT : undefined) : Number.parseFloat(state('limit') ?? '') || undefined;
+  const limit = Number.parseFloat(state('limit') ?? '') || (state('limit_on') === 'on' ? STELLANTIS_LIMIT : undefined);
   return { charging: (chargeState(make, state, lvl, limit) === 'charging' && !staleData(hass, config)) || !!wallboxReading(hass,config)?.active, level: lvl, name: config?.name || (make === 'tesla' ? 'Tesla' : 'Car') };
 }
 
@@ -139,8 +133,9 @@ export class FlatwhiteTeslaCard extends HTMLElement {
   attributeChangedCallback() { this.applyAppearance(); }
 
   setConfig(config: TeslaConfig) {
-    if (!hasCar(config)) throw new Error('Set the Tesla entity prefix, e.g. my_model_3 (or the car\'s entities).');
-    this.config = { ...config };
+    const next = { ...config, entities: readEntities(config.entities, CAR_KEYS, 'entities') };
+    if (!hasCar(next)) throw new Error('Tell the car card where the car is: its entities (at least level or range), or for a Tesla its entity prefix, e.g. my_model_3.');
+    this.config = next;
     const fleet = !!config.vehicles?.length && config.vehicles.length > 1;
     if (!fleet && this.fleet) { this.root.replaceChildren();this.fleet=undefined;this.vehicleCards.clear();this.vehicleTabs.clear();this.nodes={};this.actionButtons={}; }
     this.build();
@@ -333,68 +328,102 @@ export class FlatwhiteTeslaCard extends HTMLElement {
     this.nodes.error.setAttribute('role', 'alert');
     this.nodes.error.hidden = true;
 
-    card.append(head, stage, battery, el('hr', 'divider'), actions, this.nodes.error);
+    this.nodes.divider = el('hr', 'divider');
+    card.append(head, stage, battery, this.nodes.divider, actions, this.nodes.error);
     this.root.replaceChildren(style, card);
     this.applyAppearance();
   }
 
+  /**
+   * What the buttons under the car offer. Each slot is built from the entities mapped for it: the
+   * kind of entity decides what a tap calls (a lock locks, a switch toggles, a button is pressed),
+   * and a slot with nothing to act on is left out.
+   */
   private actions(): Action[] {
-    const svc = (domain: string, service: string, entity: string, data: Record<string, unknown> = {}) =>
-      () => this.data!.callService(domain, service, { entity_id: entity, ...data });
-    const press = (key: CarKey) => svc('button', 'press', this.eid(key));
-    if (this.make === 'stellantis') {
-      // Every action is a button; the car answers in its own time.
-      const doors = this.e('doors')?.state;
-      const locked = doors === 'off';
-      const precond = this.e('precond')?.state === 'on';
-      const charging = this.e('charging')?.state === 'on' || !!wallboxReading(this.data!,this.config)?.active;
-      const limitOn = this.e('limit_on')?.state === 'on';
-      const list: (Action & { needs: CarKey })[] = [
-        {
-          id: 'lock', needs: locked ? 'unlock_btn' : 'lock_btn', label: !known(doors) ? 'Lock' : locked ? 'Locked' : 'Unlocked',
-          glyph: !known(doors) ? 'mdi:lock-question' : locked ? 'mdi:lock' : 'mdi:lock-open-variant', active: locked,
-          run: press(locked ? 'unlock_btn' : 'lock_btn'), confirm: locked ? 'Tap again to unlock' : undefined, watch: this.eid('doors'),
-        },
-        { id: 'climate', needs: precond ? 'precond_stop' : 'precond_start', label: precond ? 'Climate on' : 'Climate', glyph: 'mdi:fan', active: precond, run: press(precond ? 'precond_stop' : 'precond_start'), watch: this.eid('precond') },
-        { id: 'charge', needs: charging ? 'charge_stop' : 'charge_start', label: charging ? 'Charging' : 'Charge', glyph: 'mdi:ev-station', active: charging, run: press(charging ? 'charge_stop' : 'charge_start'), confirm: charging ? 'Tap again to stop charging' : undefined, watch: this.eid('charging') },
-        { id: 'limit', needs: limitOn ? 'limit_off_btn' : 'limit_on_btn', label: `Limit ${STELLANTIS_LIMIT}%`, glyph: 'mdi:battery-charging-80', active: limitOn, run: press(limitOn ? 'limit_off_btn' : 'limit_on_btn'), watch: this.eid('limit_on') },
-      ];
-      return list.filter((a) => this.ids[a.needs]);
+    const call = ([domain, service]: Service, entity: string) => () => this.data!.callService(domain, service, { entity_id: entity });
+    const state = (key: CarKey) => this.e(key)?.state;
+    const kind = (key: CarKey) => domainOf(this.eid(key));
+    const press = (key: CarKey) => call(['button', 'press'], this.eid(key));
+    const wallbox = !!wallboxReading(this.data!, this.config)?.active;
+    const list: Action[] = [];
+
+    // Lock. A lock or a lock-like switch is toggled; a car with separate lock and unlock buttons (the car answers in its own time) gets the one its state needs.
+    const lockEntity = ['lock', 'switch', 'input_boolean'].includes(kind('lock')) ? this.eid('lock') : '';
+    const lockKey: CarKey | undefined = this.eid('lock') ? 'lock' : this.eid('doors') ? 'doors' : undefined;
+    const locked = lockKey ? lockedBy(this.eid(lockKey), state(lockKey)) : undefined;
+    const lockNeeds: CarKey = locked ? 'unlock_btn' : 'lock_btn';
+    if (lockEntity || this.eid(lockNeeds)) {
+      list.push({
+        id: 'lock', label: locked === undefined ? 'Lock' : locked ? 'Locked' : 'Unlocked',
+        glyph: locked === undefined ? 'mdi:lock-question' : locked ? 'mdi:lock' : 'mdi:lock-open-variant', active: !!locked,
+        run: lockEntity ? call(lockService(lockEntity, !locked), lockEntity) : press(lockNeeds),
+        confirm: locked ? 'Tap again to unlock' : undefined, watch: lockEntity ? undefined : this.eid(lockKey ?? 'doors'),
+      });
     }
-    const lockState = this.e('lock')?.state;
-    const locked = lockState === 'locked';
-    const lockKnown = known(lockState);
-    const climateState = this.e('climate')?.state;
-    const climateOn = known(climateState) && climateState !== 'off';
-    const sentry = this.e('sentry')?.state === 'on';
-    const portOpen = this.e('port')?.state === 'open';
-    return [
-      {
-        // Toggles name their state; the tap does the opposite.
-        id: 'lock', label: !lockKnown ? 'Lock' : locked ? 'Locked' : 'Unlocked', glyph: !lockKnown ? 'mdi:lock-question' : locked ? 'mdi:lock' : 'mdi:lock-open-variant', active: locked,
-        run: svc('lock', locked ? 'unlock' : 'lock', this.eid('lock')), confirm: locked ? 'Tap again to unlock' : undefined,
-      },
-      {
+
+    // Climate: a climate, switch or fan is toggled, a single button just starts it, and start / stop buttons follow the preconditioning state.
+    const climateEntity = ['climate', 'switch', 'input_boolean', 'fan'].includes(kind('climate')) ? this.eid('climate') : '';
+    const climateTrigger = ['button', 'input_button', 'script'].includes(kind('climate')) ? this.eid('climate') : '';
+    const climateKey: CarKey | undefined = (climateEntity || kind('climate') === 'binary_sensor') ? 'climate' : this.eid('precond') ? 'precond' : undefined;
+    const climateOn = climateKey ? isOn(this.eid(climateKey), state(climateKey)) : false;
+    const climateNeeds: CarKey = climateOn ? 'precond_stop' : 'precond_start';
+    if (climateEntity || climateTrigger || this.eid(climateNeeds)) {
+      list.push({
         id: 'climate', label: climateOn ? 'Climate on' : 'Climate', glyph: 'mdi:fan', active: climateOn,
-        run: svc('climate', climateOn ? 'turn_off' : 'turn_on', this.eid('climate')),
-      },
-      {
-        id: 'sentry', label: 'Sentry', glyph: 'mdi:shield-car', active: sentry,
-        run: svc('switch', sentry ? 'turn_off' : 'turn_on', this.eid('sentry')),
-      },
-      {
-        id: 'port', label: portOpen ? 'Port open' : 'Charge port', glyph: 'mdi:ev-plug-type2', active: portOpen,
-        run: svc('cover', portOpen ? 'close_cover' : 'open_cover', this.eid('port')),
-      },
-      {
-        id: 'frunk', label: 'Frunk', glyph: 'mdi:car-select',
-        run: svc('cover', 'open_cover', this.eid('frunk')), confirm: 'Tap again to open the frunk',
-      },
+        run: climateEntity ? call(flipService(climateEntity, !climateOn), climateEntity) : climateTrigger ? call(triggerService(climateTrigger), climateTrigger) : press(climateNeeds),
+        watch: climateEntity || climateTrigger ? undefined : this.eid('precond'),
+      });
+    }
+
+    // Charging: a switch is toggled, or start / stop buttons are pressed. Charging that only the wallbox reports counts too.
+    const chargeEntity = ['switch', 'input_boolean'].includes(kind('charge')) ? this.eid('charge') : '';
+    const charging = wallbox || chargeState(this.make, state) === 'charging' || (!this.eid('charging') && isOn(chargeEntity, state('charge')));
+    const chargeNeeds: CarKey = charging ? 'charge_stop' : 'charge_start';
+    if (chargeEntity || this.eid(chargeNeeds)) {
+      list.push({
+        id: 'charge', label: charging ? 'Charging' : 'Charge', glyph: 'mdi:ev-station', active: charging,
+        run: chargeEntity ? call(flipService(chargeEntity, !charging), chargeEntity) : press(chargeNeeds),
+        confirm: charging ? 'Tap again to stop charging' : undefined, watch: chargeEntity ? undefined : this.eid('charging'),
+      });
+    }
+
+    // The integration's own limit switch (an on / off limit at a fixed level) has no entity to toggle, only buttons.
+    const limitOn = state('limit_on') === 'on';
+    const limitNeeds: CarKey = limitOn ? 'limit_off_btn' : 'limit_on_btn';
+    if (this.eid(limitNeeds)) {
+      list.push({ id: 'limit', label: `Limit ${STELLANTIS_LIMIT}%`, glyph: 'mdi:battery-charging-80', active: limitOn, run: press(limitNeeds), watch: this.eid('limit_on') });
+    }
+
+    const sentry = this.eid('sentry');
+    if (['switch', 'input_boolean'].includes(kind('sentry'))) {
+      const on = isOn(sentry, state('sentry'));
+      list.push({ id: 'sentry', label: 'Sentry', glyph: 'mdi:shield-car', active: on, run: call(flipService(sentry, !on), sentry) });
+    }
+    const port = this.eid('port');
+    if (['cover', 'switch', 'input_boolean', 'lock'].includes(kind('port'))) {
+      const open = isOn(port, state('port'));
+      list.push({ id: 'port', label: open ? 'Port open' : 'Charge port', glyph: 'mdi:ev-plug-type2', active: open, run: call(flipService(port, !open), port) });
+    }
+    // Things that only open ask for a second tap, so a pocket doesn't open the boot.
+    for (const [key, label, glyph] of [['frunk', 'Frunk', 'mdi:car-select'], ['trunk', 'Trunk', 'mdi:car-back']] as const) {
+      const id = this.eid(key);
+      if (id) list.push({ id: key, label, glyph, run: call(openService(id), id), confirm: `Tap again to open the ${label.toLowerCase()}` });
+    }
+
+    const flash = this.eid('flash'), wake = this.eid('wake');
+    const flashAction = (id: string): Action => ({ id, label: 'Flash', glyph: 'mdi:car-light-high', run: call(triggerService(flash), flash) });
+    const wakeAction = (id: string): Action => ({ id, label: 'Wake', glyph: 'mdi:power-sleep', run: call(triggerService(wake), wake) });
+    if (this.eid('status')) {
       // While the car sleeps, the last slot wakes it (so the card can refresh); awake, it flashes the lights.
-      this.data?.states[this.eid('status')]?.state === 'on'
-        ? { id: 'utility', label: 'Flash', glyph: 'mdi:car-light-high', run: press('flash') }
-        : { id: 'utility', label: 'Wake', glyph: 'mdi:power-sleep', run: press('wake') },
-    ];
+      const awake = this.data?.states[this.eid('status')]?.state === 'on';
+      if (awake ? flash : wake) list.push(awake ? flashAction('utility') : wakeAction('utility'));
+    } else {
+      if (flash) list.push(flashAction('flash'));
+      if (wake) list.push(wakeAction('wake'));
+    }
+    const horn = this.eid('horn');
+    if (horn) list.push({ id: 'horn', label: 'Horn', glyph: 'mdi:bullhorn-outline', run: call(triggerService(horn), horn) });
+    return list;
   }
 
   private async press(action: Action) {
@@ -447,6 +476,7 @@ export class FlatwhiteTeslaCard extends HTMLElement {
     const list = this.actions();
     const host = this.nodes.actions;
     host.dataset.count = String(list.length);
+    this.nodes.divider.hidden = !list.length;
     // Actions can come and go (a car without an unlock button, once locked): drop the buttons no longer offered.
     for (const [id, b] of Object.entries(this.actionButtons)) if (!list.some((a) => a.id === id)) { b.remove(); delete this.actionButtons[id]; }
     for (const action of list) {
@@ -479,33 +509,34 @@ export class FlatwhiteTeslaCard extends HTMLElement {
     if(this.fleet){for(const child of this.vehicleCards.values()){if(child.getAttribute('appearance')!==(this.getAttribute('appearance')||'light'))child.setAttribute('appearance',this.getAttribute('appearance')||'light');child.setAttribute('effects',this.getAttribute('effects')||'full');if(this.data)child.hass=this.data;}return;}
     if (!this.nodes.card || !this.data) return;
     const n = this.nodes;
-    const stellantis = this.make === 'stellantis';
+    const make = this.make;
     if (!known(this.data.states[this.eid('level')]?.state)) void this.loadHistory();
     this.staleSince = Infinity;
     const level = this.num('level');
-    const limit = stellantis ? (this.e('limit_on')?.state === 'on' ? STELLANTIS_LIMIT : undefined) : this.num('limit');
+    const limit = this.num('limit') ?? (this.e('limit_on')?.state === 'on' ? STELLANTIS_LIMIT : undefined);
     const rangeEntity = this.e('range');
     const range = this.num('range');
     const unit = rangeEntity?.attributes.unit_of_measurement || 'km';
-    const charge = chargeState(this.make, (key) => this.e(key)?.state, level, limit);
+    const charge = chargeState(make, (key) => this.e(key)?.state, level, limit);
     const dataAge = carDataAge(this.data, this.config);
     const stale = (dataAge ?? 0) >= STALE_DATA_MS;
     const wallbox=wallboxReading(this.data,this.config);
     const isCharging = charge === 'charging' && !stale || !!wallbox?.active;
+    const hasStatus = !!this.eid('status');
     const statusState = this.e('status')?.state;
-    const awake = stellantis ? true : statusState === 'on';
-    const lockState = stellantis ? this.e('doors')?.state : this.e('lock')?.state;
-    const locked = stellantis ? lockState === 'off' : lockState === 'locked';
-    const sentry = this.e('sentry')?.state === 'on';
+    const awake = hasStatus ? statusState === 'on' : true;
+    const lockKey: CarKey | undefined = this.eid('lock') ? 'lock' : this.eid('doors') ? 'doors' : undefined;
+    const locked = lockKey ? lockedBy(this.eid(lockKey), this.e(lockKey)?.state) : undefined;
+    const sentry = isOn(this.eid('sentry'), this.e('sentry')?.state);
     const tracker = this.e('location');
     const where = tracker?.state;
 
-    setText(n.name, this.config.name || (stellantis ? 'Car' : 'Tesla'));
-    // Asleep cars report "unknown" until they wake: say so rather than guessing.
-    const bits = stellantis
-      ? [this.e('moving')?.state === 'on' ? 'Driving' : this.e('engine')?.state === 'on' ? 'Engine on' : known(this.e('moving')?.state) ? 'Parked' : 'Not reporting']
-      : [awake ? 'Awake' : statusState === 'off' || this.staleSince < Infinity ? 'Asleep' : 'Not reporting'];
-    bits.push(!known(lockState) ? 'Lock state unknown' : locked ? 'Locked' : 'Unlocked');
+    setText(n.name, this.config.name || (make === 'tesla' ? 'Tesla' : 'Car'));
+    // Asleep cars report "unknown" until they wake: say so rather than guessing. A car that doesn't say whether it is awake or driving says neither.
+    const bits: string[] = [];
+    if (hasStatus) bits.push(awake ? 'Awake' : statusState === 'off' || this.staleSince < Infinity ? 'Asleep' : 'Not reporting');
+    else if (this.eid('moving') || this.eid('engine')) bits.push(this.e('moving')?.state === 'on' ? 'Driving' : this.e('engine')?.state === 'on' ? 'Engine on' : known(this.e('moving')?.state) ? 'Parked' : 'Not reporting');
+    if (lockKey) bits.push(locked === undefined ? 'Lock state unknown' : locked ? 'Locked' : 'Unlocked');
     if (sentry) bits.push('Sentry on');
     if (this.staleSince < Infinity) {
       const at = new Date(this.staleSince);
@@ -518,14 +549,16 @@ export class FlatwhiteTeslaCard extends HTMLElement {
     setText(n.where, where === 'home' ? 'Home' : where === 'not_home' ? 'Away' : where ? where.replace(/_/g, ' ') : '');
     n.where.hidden = !where || where === 'unknown' || where === 'unavailable';
 
-    // Stellantis serves a picture of the actual car on its tracker; Tesla uses the bundled photo.
-    // That picture is a photo with its own background, so it gets a rounded frame instead of the cut-out's shadow.
-    // Without one, a Stellantis car shows the drawn car: car.webp is the household's own (often a different) car.
-    const picture = stellantis ? tracker?.attributes.entity_picture : undefined;
-    const ownPicture = typeof picture === 'string' && !!picture;
+    // The `photo` option wins. Otherwise Stellantis serves a picture of the actual car on its tracker, and a Tesla uses the bundled photo.
+    // A tracker's picture is a photo with its own background, so it gets a rounded frame instead of the cut-out's shadow.
+    // Without any, other cars show the drawn car: car.webp is the household's own (often a different) car.
+    const chosen = this.config.photo ? (/[/:]/.test(this.config.photo) ? this.config.photo : photoUrl(this.config.photo)) : '';
+    const picture = make !== 'tesla' ? tracker?.attributes.entity_picture : undefined;
+    const ownPicture = !chosen && typeof picture === 'string' && !!picture;
     n.car.classList.toggle('photo', ownPicture);
     const img = n.car.querySelector('img');
-    if (img && (ownPicture || !stellantis)) bindPhoto(img, ownPicture ? picture : photoUrl('car.webp'), n.carFallback);
+    const src = chosen || (ownPicture ? picture : make === 'tesla' ? photoUrl('car.webp') : '');
+    if (img && src) bindPhoto(img, src, n.carFallback);
     else if (img) { img.dataset.photo = ''; img.hidden = true; img.removeAttribute('src'); img.style.removeProperty('aspect-ratio'); n.carFallback.hidden = false; }
 
     n.car.classList.toggle('charging', isCharging);
@@ -582,4 +615,3 @@ export function fullTime(at: Date, lang?: string, now = new Date()) {
   const sameDay = at.toDateString() === now.toDateString();
   return new Intl.DateTimeFormat(lang, sameDay ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(at);
 }
-function known(state?: string) { return !!state && state !== 'unknown' && state !== 'unavailable'; }

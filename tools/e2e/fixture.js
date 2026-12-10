@@ -90,11 +90,40 @@ const calls = [];
 let rejectNext = false;
 const card = document.createElement('flatwhite-home-card');
 const config = params.get('extra') === '1' ? { lights_grouping: 'room' } : {};
+if (params.has('mapping')) {
+  // A car from a make Flatwhite doesn't know, described only by its entities, and a Roborock set up through Home Assistant's own integration:
+  // its map is an image entity and its rooms come from the roborock.get_maps service.
+  devices.ix = { id: 'ix', name: 'iX1', area_id: 'garage' };
+  devices.rr = { id: 'rr', name: 'Roborock S7', area_id: 'living' };
+  for (const [id, state, attrs] of [
+    ['sensor.ix1_battery', '71', { unit_of_measurement: '%' }], ['sensor.ix1_range', '310', { unit_of_measurement: 'mi' }], ['number.ix1_target_soc', '80'],
+    ['sensor.ix1_charging_status', 'not_charging'], ['binary_sensor.ix1_plugged', 'on'], ['lock.ix1_doors', 'locked'], ['switch.ix1_climate', 'off'],
+    ['switch.ix1_charging', 'off'], ['button.ix1_flash', 'unknown'], ['button.ix1_horn', 'unknown'], ['device_tracker.ix1', 'home'], ['sensor.ix1_outside', '7', { unit_of_measurement: '°C' }],
+  ]) add(id, state, attrs, { platform: 'ix_connect', device_id: 'ix' });
+  for (const [id, state, attrs, translation_key] of [
+    ['vacuum.roborock_s7', 'docked', { fan_speed: 'balanced', fan_speed_list: ['off', 'quiet', 'balanced', 'turbo', 'max'], friendly_name: 'Roborock S7' }],
+    ['sensor.roborock_s7_battery', '84', { device_class: 'battery', unit_of_measurement: '%' }],
+    ['sensor.roborock_s7_current_room', 'Kitchen', {}, 'current_room'],
+    ['select.roborock_s7_mop_intensity', 'medium', { options: ['off', 'low', 'medium', 'high'] }, 'mop_intensity'],
+    ['select.roborock_s7_mop_mode', 'standard', { options: ['standard', 'deep', 'deep_plus'] }, 'mop_mode'],
+    ['select.roborock_s7_selected_map', 'Downstairs', { options: ['Downstairs', 'Upstairs'] }, 'selected_map'],
+    ['image.roborock_s7_downstairs', new Date().toISOString(), { friendly_name: 'Roborock S7 Downstairs', entity_picture: '/api/image_proxy/image.roborock_s7_downstairs?token=a' }],
+    ['image.roborock_s7_upstairs', new Date(Date.now() - 86400000).toISOString(), { friendly_name: 'Roborock S7 Upstairs', entity_picture: '/api/image_proxy/image.roborock_s7_upstairs?token=b' }],
+  ]) add(id, state, attrs, { platform: 'roborock', device_id: 'rr', translation_key });
+  config.car = { name: 'iX1', entities: {
+    level: 'sensor.ix1_battery', range: 'sensor.ix1_range', limit: 'number.ix1_target_soc', charging: 'sensor.ix1_charging_status', plugged: 'binary_sensor.ix1_plugged',
+    lock: 'lock.ix1_doors', climate: 'switch.ix1_climate', charge: 'switch.ix1_charging', flash: 'button.ix1_flash', horn: 'button.ix1_horn', location: 'device_tracker.ix1', outside: 'sensor.ix1_outside',
+  } };
+}
 if (params.has('energy')) config.energy = {flow:{solar:'sensor.solar_power',battery:'sensor.battery_power',charger:'sensor.wallbox_power'}};
 if (params.has('device')) config.car = { device: params.get('device') };
 const hass = {
   states, entities, devices, areas, floors: {}, user: { name: 'Sam' }, locale: { language: 'en-IE' }, themes: { darkMode: params.has('dark') }, connection: { connected: true },
+  services: { roborock: { get_maps: {} } },
   async callWS(request) {
+    if(request.type==='call_service'&&request.service==='get_maps') return { context: {}, response: { 'vacuum.roborock_s7': { maps: [
+      { flag: 0, name: 'Downstairs', rooms: { 16: 'Kitchen', 17: 'Living room', 18: 'Hall' } }, { flag: 1, name: 'Upstairs', rooms: { 20: 'Bedroom' } },
+    ] } } };
     if(request.type==='energy/get_prefs') return params.has('energy') ? energyPrefs : {};
     if(request.type==='recorder/statistics_during_period') {
       statisticRequests.push(request);

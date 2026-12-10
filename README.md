@@ -64,8 +64,8 @@ Flatwhite is the opposite trade:
 
 **Appliances**
 - **Dishwasher** (Home Connect): progress ring, finish time, programs, options and salt / rinse aid refill warnings when the corresponding Home Connect event sensors are available.
-- **Car**: Tesla (Tesla Fleet): battery arc, range, lock, climate, sentry, frunk; while the car sleeps it shows the last known values instead of "unknown". Peugeot, Citroën, Opel, DS, Fiat (Stellantis Vehicles): battery, range, charging, lock / unlock, climate, start / stop charging and the 80 % limit, with the photo of your car.
-- **Robot vacuum** (Dreame / Mova): live map where you **tap rooms to clean just those**, plus suction, water and route.
+- **Car**: any make. Tesla (Tesla Fleet): battery arc, range, lock, climate, sentry, frunk; while the car sleeps it shows the last known values instead of "unknown". Peugeot, Citroën, Opel, DS, Fiat (Stellantis Vehicles): battery, range, charging, lock / unlock, climate, start / stop charging and the 80 % limit, with the photo of your car. Any other car: [say which entity is which](#your-own-car) and the card shows its battery, range, charging and lock, and its buttons do what its entities can do (toggle a switch, lock a lock, press a button).
+- **Robot vacuum**: live map where you **tap rooms to clean just those** (or pick them from a list when the map doesn't say where they are), plus suction, water and route. Dreame / Mova and Roborock are found on their own; any other vacuum works once the card is [pointed at its map, rooms and entities](#robot-vacuum).
 - **Camera**: a calm live view of any camera, streaming only while it's on screen. Tapo cameras (Tapo: Cameras Control) also get privacy mode, a round pad for pan / tilt, saved positions and People / Pets / Both / Off detection; a person or motion shows under "Happening now".
 - **3D printer** (Bambu Lab): live camera while printing, progress and layers, temperatures and AMS filament colours.
 
@@ -138,7 +138,7 @@ and the cards pick them up. Transparent PNG or WebP cut-outs look best. Any file
 
 | File | Used by |
 | --- | --- |
-| `car.webp` | Tesla card |
+| `car.webp` | Car card for a Tesla. Other cars show their own picture or the one set with `photo:` (see [Your own car](#your-own-car)) |
 | `vacuum.webp` | Robot vacuum card (small, top right) |
 | `dishwasher.webp` | Dishwasher card |
 | `printer.webp` | 3D printer card (shown when it isn't printing) |
@@ -170,15 +170,15 @@ With no options at all, Flatwhite reads your Home Assistant setup:
 | Climate | Air conditioners and heat pumps (`climate.*`) that have an area. Devices with a target range get separate heating and cooling setpoints. Each room's temperature comes from a temperature sensor in that area, else from the air conditioner there. |
 | Weather | Your forecast (`weather.forecast_home`, or the first weather entity). |
 | Coffee | The La Marzocco integration's main switch. |
-| Car | Tesla Fleet, Teslemetry or Tessie (any `sensor.…_battery_range`), or Stellantis Vehicles (matched by translation key, so any language). |
-| Robot vacuum | Your vacuum. |
+| Car | Tesla Fleet, Teslemetry or Tessie (any `sensor.…_battery_range`), or Stellantis Vehicles (matched by translation key, so any language). Any other make: [map its entities](#your-own-car). |
+| Robot vacuum | Your vacuum, with its map (an `image` or `camera` entity on the same device), battery, current room, errors and settings. Rooms come from the map (Dreame) or from the integration (Roborock). Anything it doesn't find, you can [map](#robot-vacuum). |
 | 3D printer | Bambu Lab (`sensor.…_print_status`). |
 | Dishwasher | Home Connect, when the appliance is a dishwasher. |
 | Camera | Tapo: Cameras Control first (its floodlight and speaker stay out of Lights and Listening), otherwise any `camera.*`. |
 | Network | Ping and Speedtest.net, plus TechnitiumDNS and Tailscale devices when you have them. |
 | Electricity | The grid consumption (and its cost) you chose in **Settings → Energy**. |
 
-Each appliance also appears on the room page of the area its device is in. So the easiest way to tidy things up is in Home Assistant itself: give devices an area, hide entities you don't want, and rename things there.
+Each appliance also appears on the room page of the area its device is in. So the easiest way to tidy things up is in Home Assistant itself: give devices an area, hide entities you don't want, and rename things there. When a device comes from an integration Flatwhite doesn't know, or something it found is wrong, [map the entities yourself](#map-your-own-entities).
 
 ### Irish smart meters (ESB Networks)
 
@@ -231,10 +231,11 @@ media:
   - { entity: media_player.sonos_one, name: Sonos One, room: living_room }
   - { entity: media_player.tv, name: TV, room: living_room }
 # car: { device: YOUR_HOME_ASSISTANT_DEVICE_ID }  # choose the initial car when you have several
+# car: { name: iX1, entities: { level: sensor.ix1_battery, range: sensor.ix1_range, lock: lock.ix1_doors } }   # any other make: see "Map your own entities"
 tesla: { prefix: my_model_3, name: Model 3 }     # entity prefix, e.g. sensor.my_model_3_battery_level
-vacuum: vacuum.my_robot
+vacuum: vacuum.my_robot                          # or { entity: vacuum.my_robot, map: image.my_robot_map, rooms: […] }, see "Robot vacuum"
 camera: { entity: camera.garden_hd_stream }  # Tapo controls/name inferred from its device; prefix-only also works
-printer: { prefix: p1s_01p00a000000000 }   # Bambu Lab entity prefix, e.g. sensor.p1s_…_print_status
+printer: { prefix: p1s_01p00a000000000 }   # Bambu Lab entity prefix, e.g. sensor.p1s_…_print_status; or { entities: { status: sensor.… } }
 network:
   ping: binary_sensor.1_1_1_1   # Ping integration (enable its round-trip and packet-loss sensors)
   speedtest: speedtest          # Speedtest.net prefix: sensor.speedtest_download etc.
@@ -242,7 +243,7 @@ network:
   devices:                      # Tailscale integration entity prefixes
     - { prefix: my_server, name: Server, icon: mdi:server, role: Exit node · DNS }
     - { prefix: my_iphone, name: iPhone, icon: mdi:cellphone }
-dishwasher: sensor.dishwasher_operation_state
+dishwasher: sensor.dishwasher_operation_state    # or { prefix: dishwasher, entities: { … } }
 energy:
   statistic: esb_smart_meter:usage_10000000000   # grid consumption, as in Settings → Energy
   cost: esb_smart_meter:cost_10000000000         # optional
@@ -276,6 +277,161 @@ tv_screen: { left: 0.8, top: 1.7, width: 98.3, height: 90.2 }   # % of tv.webp
 photos: /local/flatwhite-home/photos
 ```
 
+
+## Map your own entities
+
+Flatwhite finds the entities a card needs by convention: a name prefix, the device they sit on, an integration's translation keys. When your device comes from an integration it doesn't know, or an entity was renamed, an `entities:` block tells it where things are. Each key is something the card shows or controls; each value is the entity that provides it:
+
+```yaml
+printer:
+  prefix: p1s_01p00a3b0800406
+  entities:
+    light: light.my_own_lamp   # this one lives somewhere else
+    camera: none               # and never show a camera button
+```
+
+- What you map replaces what was found for that key. When the device is one Flatwhite found, or you gave a `prefix`, everything you leave out is still found on its own; a car you describe entirely by `entities` has just what you map.
+- `none` switches a part of the card off instead of looking for it.
+- A card hides what it has no entity for, so a partial mapping is fine: map what your device has.
+- A key that isn't one of the card's, or a value that isn't an entity id, is reported when the dashboard loads, with its path (`printer.entities.lihgt is not something this card can use`), rather than quietly ignored.
+
+The sections below list each card's keys. The entity ids are examples.
+
+### Your own car
+
+```yaml
+car:
+  name: iX1
+  photo: /local/ix1.webp        # optional: a URL, or a file name in the photos folder
+  entities:
+    level: sensor.ix1_battery
+    range: sensor.ix1_range
+    limit: number.ix1_target_soc
+    charging: sensor.ix1_charging_status
+    plugged: binary_sensor.ix1_plugged
+    power: sensor.ix1_charging_power
+    lock: lock.ix1_doors
+    climate: switch.ix1_climate
+    charge: switch.ix1_charging
+    flash: button.ix1_flash
+    horn: button.ix1_horn
+    location: device_tracker.ix1
+    outside: sensor.ix1_outside_temperature
+```
+
+Only `level` or `range` is required. **What an entity is decides what a tap does:** a `lock` is locked and unlocked, a `switch` or `climate` is turned on and off, a `cover` opens and closes, a `button` is pressed. Anything you can't take back (unlocking, stopping a charge, opening a boot) asks for a second tap. Charging can be a binary sensor or text (`charging`, `Fully charged`, `plugged_in` …); the plug sensor settles what "not charging" leaves open. Units are the sensors' own, so a range in miles reads in miles.
+
+| Key | Entity | The card |
+| --- | --- | --- |
+| `level`, `range` | sensors | Battery gauge and range |
+| `limit` | number or sensor, in % | Charge limit tick on the gauge |
+| `charging` | binary sensor or sensor | Charging, plugged in, charged … |
+| `plugged` | binary sensor or sensor | Whether the cable is in |
+| `power`, `full` | sensors | Charging power, and a "full at" time |
+| `lock` | lock, or a switch that is on while locked | Lock state, and a button that locks and unlocks |
+| `doors` | binary sensor, off = locked | Lock state when there is no `lock` |
+| `climate` | climate or switch (a button just starts it) | Climate button |
+| `charge` | switch | A button that starts and stops charging |
+| `sentry`, `port` | switch, cover | Sentry mode, charge port |
+| `frunk`, `trunk` | cover, button or lock | Opens it |
+| `flash`, `horn`, `wake` | buttons | One-shot actions |
+| `status` | binary sensor, on = awake | "Awake" / "Asleep" |
+| `moving`, `engine` | binary sensors | "Driving", "Engine on" or "Parked" |
+| `location` | device tracker | Home / Away, and its picture if it has one |
+| `cabin`, `outside` | sensors | Temperatures |
+| `lock_btn`, `unlock_btn`, `precond_start`, `precond_stop`, `charge_start`, `charge_stop`, `limit_on_btn`, `limit_off_btn` | buttons | For cars that lock, heat or charge with separate buttons instead of one entity. The state still comes from `lock` / `doors`, `climate` / `precond`, `charging` and `limit_on`. |
+| `precond`, `limit_on` | binary sensors | The state of those button-driven functions |
+
+For several cars, `cars:` takes a list, each described the same way. An entry with only a `device` is a car Flatwhite found:
+
+```yaml
+cars:
+  - device: YOUR_HOME_ASSISTANT_DEVICE_ID
+  - { name: iX1, entities: { level: sensor.ix1_battery, range: sensor.ix1_range } }
+```
+
+To correct a car that was found, put `entities` next to its `device`: `car: { device: …, entities: { range: sensor.my_better_range } }` (see [Choosing a car](#choosing-a-car)). `charger` and `chargers` work for every car, as in [Live wallbox status](#live-wallbox-status).
+
+A car you describe is shown on the room page of the area its battery entity is in, unless that area is in `exclude`.
+
+### Robot vacuum
+
+With no settings the card finds the map, battery, current room, errors and settings on the vacuum's own device: Dreame / Mova and Roborock work like that, and the vacuum's own **fan speed** is the Suction button when there is no select for it. Anything it misses or gets wrong, you set:
+
+```yaml
+vacuum:
+  entity: vacuum.roborock_s7
+  name: Roborock
+  map: image.roborock_s7_downstairs      # an image or camera entity
+  rooms:                                  # only when the integration doesn't list them
+    - { id: 16, name: Kitchen }
+    - { id: 17, name: Living room, icon: mdi:sofa-outline }
+  clean_rooms:                            # how to clean just the picked rooms
+    service: vacuum.send_command
+    data: { command: app_segment_clean, params: [{ segments: "{rooms}" }] }
+  entities:
+    battery: sensor.roborock_s7_battery
+    error: sensor.roborock_s7_vacuum_error
+```
+
+**The map** is an `image` or `camera` entity on the vacuum's device. Roborock has one image per floor, and the card shows the one for the floor the vacuum has selected. If yours isn't shown, find it in **Developer tools → States** (search `image.` or `camera.` and your vacuum's name) and set `map:`.
+
+**Rooms.** On a Dreame the map says where each room is, so you tap the room on the map. Most integrations don't, so the rooms are a list under the map. Roborock's rooms are read from the integration (`roborock.get_maps`, for the floor it is on). Rooms you write under `rooms:` replace those, which is also how any other integration gets rooms; the `id` is whatever its clean service expects, a number or text.
+
+**Cleaning the picked rooms** works on its own for Dreame (`dreame_vacuum.vacuum_clean_segment`), Roborock (`roborock.vacuum_clean_segment` with the custom integration, else the `app_segment_clean` command) and Xiaomi Miio (`xiaomi_miio.vacuum_clean_segment`; its map comes from a map entity of your own, set as `map:`). For another integration, write `clean_rooms`: a `service` and its `data`. In the data, `"{rooms}"` stands for the list of picked room ids and `"{entity_id}"` for the vacuum; a service of the `vacuum` domain or of the vacuum's own integration also gets the vacuum as its target if you leave it out, and anything else (MQTT, a script) is sent exactly what you wrote. Without `clean_rooms`, on an integration Flatwhite doesn't know, rooms aren't offered: nothing is shown that couldn't work.
+
+| Key | Entity | The card |
+| --- | --- | --- |
+| `map` | image or camera | The map (also settable as `map:`) |
+| `battery` | sensor | Battery chip; the vacuum's `battery_level` attribute otherwise |
+| `charging` | binary sensor | ⚡ next to the battery |
+| `room` | sensor | The room it is cleaning now |
+| `area`, `time` | sensors | Area (any unit) and time (seconds, minutes or hours) of this clean |
+| `error` | sensor | What the robot reports (water tank dry, bin full …) |
+| `mode` | select | Vacuum / Mop / Both, when it has such a select |
+| `suction` | select | Suction; without one, the vacuum's fan speed |
+| `water`, `route` | selects | Mop water level and cleaning route |
+| `selected_map` | select | Which floor is selected, to choose that floor's map and rooms |
+
+### Other appliances
+
+The same way: a prefix finds the usual names, and `entities` replaces any of them.
+
+```yaml
+dishwasher:
+  prefix: kitchen_dishwasher
+  name: Bosch
+  entities: { door: sensor.dishwasher_door, salt: sensor.dishwasher_salt }
+printer:
+  entities:                            # a printer that isn't a Bambu: map what it has
+    status: sensor.voron_current_print_state
+    progress: sensor.voron_progress
+    remaining: sensor.voron_print_time_left
+    nozzle: sensor.voron_extruder_temperature
+    bed: sensor.voron_bed_temperature
+    camera: camera.voron_webcam
+coffee:
+  entity: switch.my_linea_micra
+  entities: { coffee_target: number.my_machine_target }
+camera:
+  entity: camera.porch
+  entities: { privacy: switch.porch_privacy_mode, left: button.porch_pan_left }
+network:
+  ping: binary_sensor.1_1_1_1
+  entities: { download: sensor.fast_download, upload: sensor.fast_upload, speed_ping: sensor.fast_ping }
+  devices:
+    - { name: Laptop, entities: { last_seen: sensor.laptop_last_seen } }
+```
+
+| Card | Keys |
+| --- | --- |
+| `dishwasher` | `state`, `progress`, `finish`, `door`, `remote_start`, `program`, `selected_program`, `extra_dry`, `vario_speed`, `intensive_zone`, `hygiene`, `stop`, and the refill warnings `salt` and `rinse_aid` (a mapped one replaces the sensors a prefix checks). Written for Home Connect, so its states (`run`, `finished` …) and program names. Start needs `program` and `selected_program`, Stop needs `stop`, and without `remote_start` Start is never held back. |
+| `printer` | `status`, `stage`, `task`, `progress`, `layer`, `layers`, `end_time`, `remaining`, `name`, `nozzle`, `nozzle_target`, `bed`, `bed_target`, `tray_1`–`tray_4`, `external_spool`, `online`, `errors`, `print_error`, `light`, `camera`, `cover`, `pause`, `resume`, `stop`. A status in other words is understood (`printing`, `paused`, `complete`, `standby`, `cancelled` …) and time left can be in hours, minutes or seconds. The progress bar needs `progress`, and the nozzle and bed tiles each need their sensor. |
+| `coffee` | `steam_power`, `steam_level`, `coffee_target`, `coffee_ready`, `steam_ready`, `brewing`, `brew_start`, `water`, `shots`. Found through the registry; map one if it picked the wrong entity. |
+| `camera` | `privacy`, `up`, `down`, `left`, `right`, `preset`, `person`, `pet`, `motion`: the controls a Tapo camera has, for any camera that has them. |
+| `network` | `rtt`, `loss` (Ping), `download`, `upload`, `speed_ping` (Speedtest), `dns_switch`, `dns_pause`, `dns_total`, `dns_blocked` (TechnitiumDNS). Each Tailscale device takes `last_seen`, `expires`, `key_expiry_disabled` and `update`. |
+
+Weather, TV, lights, speakers, climate and electricity already take any entity you give them.
 
 ### Reduced effects
 

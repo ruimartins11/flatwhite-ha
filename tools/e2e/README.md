@@ -16,11 +16,17 @@ For functional coverage only (also used in CI):
 bun run test:e2e --functional-only
 ```
 
+To run just the mapped-devices scenarios (a car described by its entities, a Roborock-style vacuum), which is quick:
+
+```sh
+E2E_ONLY=mapping bun run test:e2e --functional-only
+```
+
 Outputs are in `artifacts/e2e/` (ignored by Git): JSON results, desktop (1280×900), Pixel 10 Pro and iPhone 17 Pro profile screenshots of the overview and individual cards, and Chromium traces. Set `E2E_OUTPUT` to change the destination. A failing run exits nonzero and saves a failure screenshot.
 
 Functional navigation uses real wheel input to reveal offscreen cards. This keeps programmatic test scrolls from being mistaken for the phantom jumps that Flatwhite intentionally restores after a tap/state update.
 
-The functional scenarios cover two German-named Stellantis cars, explicit selection and selection changes, delayed command confirmation, unlock confirmation, charging/limit actions, photo and room placement, missing devices, discovery disabled, room-grouped light switching, camera privacy/offline/visibility, pan/tilt, presets, sensitivity restoration and simulated service failure/recovery. The page receives 20 unrelated state updates per second throughout these scenarios.
+The functional scenarios cover two German-named Stellantis cars, explicit selection and selection changes, delayed command confirmation, unlock confirmation, charging/limit actions, photo and room placement, missing devices, discovery disabled, room-grouped light switching, camera privacy/offline/visibility, pan/tilt, presets, sensitivity restoration and simulated service failure/recovery. The page receives 20 unrelated state updates per second throughout these scenarios. A separate pair of scenarios (desktop and Android profiles, no churn) covers a car described only by its entities (readings in its own units, actions by entity kind) and a Roborock-style vacuum found with its image map, rooms picked from a list and cleaned through the raw command.
 
 The default run also performs four Android-profile scroll passes at 4× CPU slowdown: 0 or 20 updates/second, with and without refraction. Each pass sends native touch start and two moves, then touch end and a wheel gesture. Chromium 159 on macOS suppresses wheel input while a native touch remains active, so this differs from the scratchpad sequence by ending the touch before the wheel. Actual scroll positions are checked; a no-op scroll fails the run. The report includes rAF FPS and frame p50/p95, CDP task/script/style/layout durations, trace paint/raster/style durations, and style invalidation reasons. Raster totals sum work across raster threads and can exceed wall time. Traces can be opened in Chrome's Performance panel or Perfetto for paint/raster/style investigation. Performance figures are observations, not pass/fail thresholds; local load and headless rendering affect them.
 
@@ -42,6 +48,7 @@ node tools/e2e/server.mjs
 Open the printed loopback URL. Query parameters:
 
 - `extra=1`: two Stellantis cars, Tapo camera and grouped lights, alongside 8 lights, 2 TVs, 3 rooms and 40 unrelated sensors.
+- `mapping=1`: a car from a make Flatwhite doesn't know, described only by `car.entities`, and a Roborock-style vacuum (an `image` map per floor, rooms from `roborock.get_maps`), found by themselves from the registry.
 - `device=car1` / `device=car2`: choose a car; omit to test automatic selection.
 - `multiCamera=1` with `extra=1`: add a second Tapo device for tabs/grid testing.
 - `wallbox=1` with `extra=1&energy=1`: stale car reports plus a live wallbox; tests safe association, fallback and controls.

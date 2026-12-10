@@ -7,7 +7,7 @@ const placeholder = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height=
 export async function serve() {
   const server = createServer(async (req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname;
-    if (path.startsWith('/api/camera_proxy/') || path.startsWith('/local/')) {
+    if (path.startsWith('/api/camera_proxy/') || path.startsWith('/api/image_proxy/') || path.startsWith('/local/')) {
       res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' }); res.end(placeholder); return;
     }
     const file = resolve(root, '.' + (path === '/' ? '/tools/e2e/harness.html' : path));

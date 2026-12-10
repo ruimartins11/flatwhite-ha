@@ -2,18 +2,53 @@ import { el, icon, connected, emitError, moreInfo, setChildren, setText, type Ha
 import css from './printer.css' with { type: 'text' };
 import glass from './glass.css' with { type: 'text' };
 import { photo as photoUrl, bindPhoto } from './photos';
+import { readEntities, resolveEntities, type EntityMap } from './entities';
 
 /**
- * 3D printer card for Bambu Lab printers (ha-bambulab integration):
+ * 3D printer card, written for Bambu Lab printers (ha-bambulab integration):
  * what's printing, progress and time left, nozzle and bed temperatures,
  * the AMS filament slots, the chamber light and the camera.
- * Entities are found from the printer's prefix, e.g. "p1s_01p00a3b0800406".
+ *
+ * Bambu names every entity after the printer, so its prefix (e.g. "p1s_01p00a3b0800406") finds them
+ * all. `entities` points any of them somewhere else, which is also how another printer's integration
+ * (Moonraker, OctoPrint, PrusaLink …) is used: map the status, progress and temperatures it has and
+ * leave the rest out. A status in that integration's own words is understood (see `printState`).
  */
+const PRINTER = {
+  status: ['sensor', 'print_status'], stage: ['sensor', 'current_stage'], task: ['sensor', 'task_name'], progress: ['sensor', 'print_progress'],
+  layer: ['sensor', 'current_layer'], layers: ['sensor', 'total_layer_count'], end_time: ['sensor', 'end_time'], remaining: ['sensor', 'remaining_time'],
+  name: ['sensor', 'printer_name'], nozzle: ['sensor', 'nozzle_temperature'], nozzle_target: ['sensor', 'nozzle_target_temperature'],
+  bed: ['sensor', 'bed_temperature'], bed_target: ['sensor', 'bed_target_temperature'],
+  tray_1: ['sensor', 'ams_1_tray_1'], tray_2: ['sensor', 'ams_1_tray_2'], tray_3: ['sensor', 'ams_1_tray_3'], tray_4: ['sensor', 'ams_1_tray_4'],
+  external_spool: ['sensor', 'externalspool_external_spool'],
+  online: ['binary_sensor', 'online'], errors: ['binary_sensor', 'hms_errors'], print_error: ['binary_sensor', 'print_error'],
+  light: ['light', 'chamber_light'], camera: ['camera', 'camera'], cover: ['image', 'cover_image'],
+  pause: ['button', 'pause_printing'], resume: ['button', 'resume_printing'], stop: ['button', 'stop_printing'],
+} as const;
+export type PrinterKey = keyof typeof PRINTER;
+export const PRINTER_KEYS = Object.keys(PRINTER) as PrinterKey[];
+
 export interface PrinterConfig {
   type?: string;
   /** Entity prefix: "p1s_xxx" for sensor.p1s_xxx_print_status etc. */
-  prefix: string;
+  prefix?: string;
   name?: string;
+  entities?: EntityMap<PrinterKey>;
+}
+/** Entity ids by key for this printer. */
+export function printerIds(config?: PrinterConfig): EntityMap<PrinterKey> { return resolveEntities(PRINTER, config?.prefix, config?.entities); }
+/** Checks the dashboard card's `printer:` setting. `partial` lets the printer itself be left out, for a block that adjusts the one Flatwhite found. */
+export function readPrinter(value: unknown, path = 'printer', partial = false): PrinterConfig {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${path} must be an object with a prefix or entities`);
+  const v = value as Record<string, unknown>;
+  for (const key of ['prefix', 'name'] as const) if (v[key] != null && typeof v[key] !== 'string') throw new Error(`${path}.${key} must be text`);
+  const config: PrinterConfig = {};
+  if (v.prefix != null) config.prefix = v.prefix as string;
+  if (v.name != null) config.name = v.name as string;
+  const entities = readEntities(v.entities, PRINTER_KEYS, `${path}.entities`);
+  if (entities) config.entities = entities;
+  if (!partial && !printerIds(config).status) throw new Error(`${path} needs a prefix, or ${path}.entities.status`);
+  return config;
 }
 
 const STATUS: Record<string, string> = {
@@ -21,6 +56,27 @@ const STATUS: Record<string, string> = {
   prepare: 'Preparing', slicing: 'Slicing', init: 'Starting', offline: 'Offline', unknown: 'Unknown',
 };
 const ACTIVE = new Set(['running', 'pause', 'prepare', 'slicing', 'init']);
+/** How other printer integrations word what Bambu calls running / pause / finish / failed / idle / prepare / offline. */
+const STATE_WORDS: [RegExp, string][] = [
+  [/^(?:printing|running|busy|active)$/, 'running'],
+  [/^(?:paused|pausing|resuming)$/, 'pause'],
+  [/^(?:complete|completed|finished|done|success|successful)$/, 'finish'],
+  [/^(?:error|failed|cancelled|canceled|cancelling|aborted)$/, 'failed'],
+  [/^(?:standby|operational|ready|stopped)$/, 'idle'],
+  [/^(?:preparing|heating|warmingup|starting)$/, 'prepare'],
+  [/^(?:offline|disconnected|notconnected)$/, 'offline'],
+];
+/** A printer's status in the card's own words, whichever integration it comes from. What it doesn't recognise is left as it was. */
+export function printState(raw?: string) {
+  const state = (raw ?? '').toLowerCase().replace(/[\s_-]+/g, '');
+  return STATE_WORDS.find(([pattern]) => pattern.test(state))?.[1] ?? (raw ?? '').toLowerCase();
+}
+/** Hours, from a duration in whatever unit the integration reports: Bambu says hours, others seconds or minutes. */
+export function hoursOf(entity?: Entity) {
+  const value = Number(entity?.state);
+  const unit = entity?.attributes.unit_of_measurement;
+  return unit === 's' ? value / 3600 : unit === 'min' ? value / 60 : value;
+}
 const CONFIRM_MS = 4000;
 const CAMERA_REFRESH_MS = 10000;
 
@@ -30,7 +86,8 @@ function swatch(c?: string) { return c && /^#[0-9a-f]{6}/i.test(c) && !/^#[0-9a-
 
 export class FlatwhitePrinterCard extends HTMLElement {
   private root = this.attachShadow({ mode: 'open' });
-  private config: PrinterConfig = { prefix: '' };
+  private config: PrinterConfig = {};
+  private ids: EntityMap<PrinterKey> = {};
   private data?: Hass;
   private nodes: Record<string, HTMLElement> = {};
   private busy = false;
@@ -44,8 +101,11 @@ export class FlatwhitePrinterCard extends HTMLElement {
   attributeChangedCallback() { this.applyAppearance(); }
 
   setConfig(config: PrinterConfig) {
-    if (!config.prefix) throw new Error('Set the printer entity prefix, e.g. "p1s_01p00a3b0800406".');
-    this.config = { ...config };
+    const next = { ...config, entities: readEntities(config.entities, PRINTER_KEYS, 'entities') };
+    const ids = printerIds(next);
+    if (!ids.status) throw new Error('Set the printer entity prefix, e.g. "p1s_01p00a3b0800406", or entities with its print status.');
+    this.config = next;
+    this.ids = ids;
     this.build();
     this.update();
   }
@@ -56,9 +116,9 @@ export class FlatwhitePrinterCard extends HTMLElement {
   getCardSize() { return 5; }
   getGridOptions() { return { columns: 12, rows: 4, min_columns: 6, min_rows: 3 }; }
 
-  private eid(domain: string, suffix: string) { return `${domain}.${this.config.prefix}_${suffix}`; }
-  private e(domain: string, suffix: string): Entity | undefined { return this.data?.states[this.eid(domain, suffix)]; }
-  private st(suffix: string) { return this.e('sensor', suffix)?.state; }
+  private eid(key: PrinterKey) { return this.ids[key] ?? ''; }
+  private e(key: PrinterKey): Entity | undefined { const id = this.eid(key); return id ? this.data?.states[id] : undefined; }
+  private st(key: PrinterKey) { return this.e(key)?.state; }
 
   private applyAppearance() {
     const card = this.nodes.card;
@@ -69,7 +129,7 @@ export class FlatwhitePrinterCard extends HTMLElement {
   }
 
   private build() {
-    if (this.nodes.card || !this.config.prefix) return;
+    if (this.nodes.card || !this.ids.status) return;
     const style = el('style');
     style.textContent = css + glass;
     const card = el('article', 'printer light');
@@ -113,6 +173,7 @@ export class FlatwhitePrinterCard extends HTMLElement {
 
     // Temperatures.
     const temps = el('div', 'temps');
+    this.nodes.temps = temps;
     for (const [key, label, glyph] of [['nozzle', 'Nozzle', 'mdi:printer-3d-nozzle-heat-outline'], ['bed', 'Bed', 'mdi:radiator']] as const) {
       const t = el('div', 'temp');
       const l = el('span', 'temp-label');
@@ -144,13 +205,13 @@ export class FlatwhitePrinterCard extends HTMLElement {
       return b;
     };
     this.nodes.light = mk('light-btn', 'mdi:lightbulb-outline', 'Light', () => {
-      const on = this.e('light', 'chamber_light')?.state === 'on';
-      void this.call('light', on ? 'turn_off' : 'turn_on', { entity_id: this.eid('light', 'chamber_light') });
+      const on = this.e('light')?.state === 'on';
+      void this.call('light', on ? 'turn_off' : 'turn_on', { entity_id: this.eid('light') });
     });
-    this.nodes.camera = mk('camera-btn', 'mdi:cctv', 'Camera', () => moreInfo(this, this.eid('camera', 'camera')));
+    this.nodes.camera = mk('camera-btn', 'mdi:cctv', 'Camera', () => moreInfo(this, this.eid('camera')));
     this.nodes.pause = mk('pause-btn', 'mdi:pause', 'Pause', () => {
-      const paused = this.st('print_status') === 'pause';
-      void this.call('button', 'press', { entity_id: this.eid('button', paused ? 'resume_printing' : 'pause_printing') });
+      const paused = printState(this.st('status')) === 'pause';
+      void this.call('button', 'press', { entity_id: this.eid(paused ? 'resume' : 'pause') });
     });
     this.nodes.stop = mk('stop-btn', 'mdi:stop', 'Stop', () => void this.stop());
 
@@ -193,7 +254,7 @@ export class FlatwhitePrinterCard extends HTMLElement {
       return;
     }
     this.confirmStop = 0;
-    return this.call('button', 'press', { entity_id: this.eid('button', 'stop_printing') });
+    return this.call('button', 'press', { entity_id: this.eid('stop') });
   }
 
   private setError(message: string) {
@@ -206,7 +267,7 @@ export class FlatwhitePrinterCard extends HTMLElement {
   private refreshCamera() {
     const img = this.nodes.view as HTMLImageElement | undefined;
     if (!img || img.dataset.kind !== 'camera' || document.hidden) return;
-    const pic = this.e('camera', 'camera')?.attributes.entity_picture;
+    const pic = this.e('camera')?.attributes.entity_picture;
     if (pic) img.src = `${pic}${pic.includes('?') ? '&' : '?'}t=${Date.now()}`;
   }
 
@@ -214,21 +275,21 @@ export class FlatwhitePrinterCard extends HTMLElement {
     if (!this.nodes.card || !this.data) return;
     const n = this.nodes;
     const live = connected(this.data);
-    const status = this.st('print_status') ?? 'unavailable';
-    const online = this.e('binary_sensor', 'online')?.state !== 'off' && status !== 'offline' && status !== 'unavailable';
+    const status = printState(this.st('status') ?? 'unavailable');
+    const online = this.e('online')?.state !== 'off' && status !== 'offline' && status !== 'unavailable';
     const active = ACTIVE.has(status);
-    const stage = this.st('current_stage') ?? 'idle';
-    const task = this.st('task_name');
+    const stage = this.st('stage') ?? 'idle';
+    const task = this.st('task');
     const hasTask = !!task && !['unknown', 'unavailable', ''].includes(task);
-    const progress = Math.max(0, Math.min(100, Number(this.st('print_progress')) || 0));
-    const layer = Number(this.st('current_layer'));
-    const layers = Number(this.st('total_layer_count'));
+    const progress = Math.max(0, Math.min(100, Number(this.st('progress')) || 0));
+    const layer = Number(this.st('layer'));
+    const layers = Number(this.st('layers'));
     const end = new Date(this.st('end_time') ?? '');
-    const hoursLeft = Number(this.st('remaining_time'));
+    const hoursLeft = hoursOf(this.e('remaining'));
     const locale = this.data.locale?.language || navigator.language;
 
     n.card.dataset.state = status;
-    setText(n.name, this.config.name || this.st('printer_name') || 'Printer');
+    setText(n.name, this.config.name || this.st('name') || 'Printer');
     const label = STATUS[status] ?? words(status);
     setText(n.status, [online ? label : 'Offline', hasTask && status !== 'idle' ? task : ''].filter(Boolean).join(' · '));
 
@@ -245,14 +306,14 @@ export class FlatwhitePrinterCard extends HTMLElement {
     setText(n.detail, detail);
     n.detail.hidden = !detail;
 
-    const hms = this.e('binary_sensor', 'hms_errors')?.state === 'on' || this.e('binary_sensor', 'print_error')?.state === 'on';
+    const hms = this.e('errors')?.state === 'on' || this.e('print_error')?.state === 'on';
     setText(n.chip, hms ? 'Needs attention' : online ? '' : 'Offline');
     n.chip.hidden = !n.chip.textContent;
     n.chip.classList.toggle('warn', hms);
 
     // Stage: camera while printing (tap for the model), otherwise the last print's model preview.
-    const cam = this.e('camera', 'camera');
-    const cover = this.e('image', 'cover_image');
+    const cam = this.e('camera');
+    const cover = this.e('cover');
     const useCamera = active && !!cam && cam.state !== 'unavailable' && !this.showModel;
     const modelPic = hasTask ? cover?.attributes.entity_picture : undefined;
     const pic = useCamera ? cam?.attributes.entity_picture : modelPic;
@@ -273,25 +334,32 @@ export class FlatwhitePrinterCard extends HTMLElement {
     n.stage.setAttribute('aria-label', useCamera ? 'Camera. Tap to show the model' : 'Model preview');
     (n.stage as HTMLButtonElement).disabled = !active;
 
-    // Progress.
-    const showProgress = active || status === 'finish';
+    // Progress: needs a progress entity, or it would sit at 0% for the whole print.
+    const showProgress = !!this.eid('progress') && (active || status === 'finish');
     n.progress.hidden = !showProgress;
     n.fill.style.width = `${status === 'finish' ? 100 : progress}%`;
     setText(n.pct, `${Math.round(status === 'finish' ? 100 : progress)}%`);
     setText(n.layers, Number.isFinite(layer) && Number.isFinite(layers) && layers > 0 ? `Layer ${layer} of ${layers}` : '');
 
-    // Temperatures.
+    // Temperatures: a tile for each the printer has a sensor for.
+    let tiles = 0;
     for (const key of ['nozzle', 'bed'] as const) {
-      const now = Number(this.st(`${key}_temperature`));
-      const target = Number(this.st(`${key}_target_temperature`));
+      const tile = n[`${key}Value`].parentElement!.parentElement!;
+      tile.hidden = !this.eid(key);
+      if (tile.hidden) continue;
+      tiles++;
+      const now = Number(this.st(key));
+      const target = Number(this.st(`${key}_target`));
       setText(n[`${key}Value`], Number.isFinite(now) ? `${Math.round(now)}°` : '–');
       setText(n[`${key}Target`], Number.isFinite(target) && target > 0 ? `→ ${Math.round(target)}°` : '');
-      n[`${key}Value`].parentElement!.parentElement!.classList.toggle('heating', Number.isFinite(target) && target > 0);
+      tile.classList.toggle('heating', Number.isFinite(target) && target > 0);
     }
+    n.temps.hidden = !tiles;
+    n.temps.classList.toggle('single', tiles === 1);
 
     // AMS: one swatch per tray, the active one ringed.
-    const trays = [1, 2, 3, 4].map((i) => this.e('sensor', `ams_1_tray_${i}`)).filter(Boolean) as Entity[];
-    const ext = this.e('sensor', 'externalspool_external_spool');
+    const trays = (['tray_1', 'tray_2', 'tray_3', 'tray_4'] as const).map((key) => this.e(key)).filter(Boolean) as Entity[];
+    const ext = this.e('external_spool');
     const slots = trays.length ? trays : ext ? [ext] : [];
     const sig = slots.map((t) => `${t.state}|${t.attributes.color}|${t.attributes.active}|${t.attributes.remain}`).join(';');
     if (n.ams.dataset.sig !== sig) {
@@ -313,20 +381,20 @@ export class FlatwhitePrinterCard extends HTMLElement {
     n.ams.hidden = !slots.length;
 
     // Actions.
-    const light = this.e('light', 'chamber_light');
+    const light = this.e('light');
     n.light.parentElement!.hidden = !light;
     n.light.classList.toggle('lit', light?.state === 'on');
     n.light.setAttribute('aria-pressed', String(light?.state === 'on'));
     (n.light as HTMLButtonElement).disabled = !live || this.busy || !light || light.state === 'unavailable';
     n.camera.parentElement!.hidden = !cam;
-    const canPause = !!this.e('button', 'pause_printing') || !!this.e('button', 'resume_printing');
+    const canPause = !!this.e('pause') || !!this.e('resume');
     n.pause.parentElement!.hidden = !canPause || !active;
     const paused = status === 'pause';
     setChildren(n.pause, String(paused), () => [icon(paused ? 'mdi:play' : 'mdi:pause')]);
     setText(n.pause.parentElement!.querySelector('.action-label')!, paused ? 'Resume' : 'Pause');
     (n.pause as HTMLButtonElement).disabled = !live || this.busy;
     const confirming = Date.now() - this.confirmStop < CONFIRM_MS;
-    n.stop.parentElement!.hidden = !this.e('button', 'stop_printing') || !active;
+    n.stop.parentElement!.hidden = !this.e('stop') || !active;
     n.stop.classList.toggle('confirm', confirming);
     setText(n.stop.parentElement!.querySelector('.action-label')!, confirming ? 'Tap again' : 'Stop');
     (n.stop as HTMLButtonElement).disabled = !live || this.busy;

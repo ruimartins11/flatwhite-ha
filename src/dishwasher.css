@@ -79,6 +79,7 @@ h2 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
 .option.selected { background: var(--raised); color: var(--fg); }
 
 .actions { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; }
+.actions.single { grid-template-columns: minmax(0, 1fr); }
 .primary, .secondary {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   border: 0; border-radius: 16px; padding: 12px; font-weight: 650; font-size: 14px;

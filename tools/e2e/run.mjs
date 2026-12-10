@@ -417,6 +417,62 @@ async function wallboxScenario(name,options){
   await context.close();
 }
 
+async function mappingScenario(name, options) {
+  const context = await browser.newContext({ ...options, timezoneId: 'Europe/Dublin', locale: 'en-IE' });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`${server.url}/?mapping=1&nolens=1${bundleQuery}`);
+  await page.waitForFunction(() => window.harness?.ready);
+  const home = page.locator('flatwhite-home-card');
+  // The vacuum's rooms arrive from a service a moment after load; scrolling while the page is still changing would be undone as a phantom jump.
+  const vacuum = home.locator('flatwhite-vacuum-card');
+  await poll(() => vacuum.locator('.rooms .room').allTextContents(), rooms => rooms.join() === 'Kitchen,Living room,Hall', 'Expected the rooms of the downstairs map');
+
+  // A car from a make Flatwhite doesn't know: everything comes from the entities the YAML maps.
+  const car = home.locator('flatwhite-tesla-card');
+  await text(car.locator('h2'), 'iX1');
+  await text(car.locator('.level'), '71');
+  await text(car.locator('.range'), '310 mi');
+  await text(car.locator('.charge'), 'Plugged in, not charging · limit 80%');
+  await text(car.locator('.status'), 'Locked');
+  const labels = () => car.locator('.action .label').allTextContents();
+  assert.deepEqual(await labels(), ['Locked', 'Climate', 'Charge', 'Flash', 'Horn']);
+  await reveal(page, car);
+  await screenshot(car, `${name}-mapped-car`);
+  await clear(page);
+  await car.getByRole('button', { name: 'Climate', exact: true }).click();
+  assert.deepEqual((await callLog(page)).at(-1), { domain: 'switch', service: 'turn_on', data: { entity_id: 'switch.ix1_climate' } });
+  await text(car.locator('.action').nth(1), 'Climate on');
+  await car.getByRole('button', { name: 'Flash', exact: true }).click();
+  assert.deepEqual((await callLog(page)).at(-1), { domain: 'button', service: 'press', data: { entity_id: 'button.ix1_flash' } });
+
+  // A Roborock: found by itself with its map (an image entity, on the floor it has selected), rooms picked from a list.
+  await text(vacuum.locator('.chip'), '84%');
+  assert((await vacuum.locator('.map img').getAttribute('src')).includes('/api/image_proxy/image.roborock_s7_downstairs?token=a'), 'The selected floor\'s map is shown');
+  assert.deepEqual(await vacuum.locator('.setting-value').allTextContents(), ['Balanced', 'Medium', 'Standard']);
+  assert.equal(await vacuum.locator('.modes').evaluate(e => e.hidden), true, 'This vacuum has no cleaning mode select');
+  await reveal(page, vacuum);
+  await vacuum.locator('.rooms .room').nth(0).click();
+  await vacuum.locator('.rooms .room').nth(2).click();
+  await text(vacuum.locator('.primary'), 'Clean 2 rooms');
+  await text(vacuum.locator('.hint'), 'Kitchen, Hall');
+  await screenshot(vacuum, `${name}-mapped-vacuum`);
+  await clear(page);
+  await vacuum.locator('.primary').click();
+  assert.deepEqual((await callLog(page)).at(-1), { domain: 'vacuum', service: 'send_command', data: { entity_id: 'vacuum.roborock_s7', command: 'app_segment_clean', params: [{ segments: [16, 18] }] } });
+  await text(vacuum.locator('.primary'), 'Clean all');
+  await vacuum.locator('.setting').first().click();
+  assert.deepEqual((await callLog(page)).at(-1), { domain: 'vacuum', service: 'set_fan_speed', data: { entity_id: 'vacuum.roborock_s7', fan_speed: 'turbo' } });
+  assert.deepEqual(errors, []);
+  report.scenarios.push({ name: `${name}-mapped-devices`, result: 'passed', checks: [
+    'car described by entities: readings, units, actions by entity kind', 'vacuum found with its image map and selected floor',
+    'rooms from roborock.get_maps picked from a list and cleaned through the raw command', 'fan speed as suction',
+  ] });
+  await context.close();
+}
+
 async function privacyOnLoad() {
   const context = await browser.newContext({ ...devices['Pixel 10 Pro'] });
   const page = await context.newPage();
@@ -478,22 +534,30 @@ async function performance(churn, nolens) {
 }
 
 try {
+  // E2E_ONLY=mapping runs just the mapped-devices scenarios: a quick check while working on them.
+  const only = process.env.E2E_ONLY === 'mapping';
   if (!process.argv.includes('--perf-only')) {
-    await functional('desktop', { viewport: { width: 1280, height: 900 } });
-    await functional('android', devices['Pixel 10 Pro']);
-    await functional('iphone', devices['iPhone 17 Pro']);
-    await privacyOnLoad();
-    await wallboxScenario('desktop',{viewport:{width:1280,height:900}});
-    await wallboxScenario('android',devices['Pixel 10 Pro']);
-    await feedbackScenario('desktop',{viewport:{width:1280,height:900}});
-    await feedbackScenario('android',devices['Pixel 10 Pro']);
-    await energyScenario('desktop',{viewport:{width:1280,height:900}});
-    await energyScenario('android',devices['Pixel 10 Pro']);
-    await climateScenario('desktop-climate', {viewport:{width:1280,height:900}});
-    await climateScenario('android-climate', devices['Pixel 10 Pro']);
-    await energyScenario('compact-dark',{viewport:{width:320,height:780},isMobile:true,hasTouch:true,deviceScaleFactor:1});
+    if (!only) {
+      await functional('desktop', { viewport: { width: 1280, height: 900 } });
+      await functional('android', devices['Pixel 10 Pro']);
+      await functional('iphone', devices['iPhone 17 Pro']);
+      await privacyOnLoad();
+    }
+    await mappingScenario('desktop', { viewport: { width: 1280, height: 900 } });
+    await mappingScenario('android', devices['Pixel 10 Pro']);
+    if (!only) {
+      await wallboxScenario('desktop',{viewport:{width:1280,height:900}});
+      await wallboxScenario('android',devices['Pixel 10 Pro']);
+      await feedbackScenario('desktop',{viewport:{width:1280,height:900}});
+      await feedbackScenario('android',devices['Pixel 10 Pro']);
+      await energyScenario('desktop',{viewport:{width:1280,height:900}});
+      await energyScenario('android',devices['Pixel 10 Pro']);
+      await climateScenario('desktop-climate', {viewport:{width:1280,height:900}});
+      await climateScenario('android-climate', devices['Pixel 10 Pro']);
+      await energyScenario('compact-dark',{viewport:{width:320,height:780},isMobile:true,hasTouch:true,deviceScaleFactor:1});
+    }
   }
-  if (!process.argv.includes('--functional-only')) for (const churn of [0, 20]) for (const nolens of [false, true]) await performance(churn, nolens);
+  if (!only && !process.argv.includes('--functional-only')) for (const churn of [0, 20]) for (const nolens of [false, true]) await performance(churn, nolens);
   report.result = 'passed';
 } catch (error) {
   report.result = 'failed'; report.error = error.stack;
